@@ -1,0 +1,13 @@
+node_modules/
+dist/
+releases/
+data/
+data-e2e-test/
+*.db
+*.db-wal
+*.db-shm
+.studio.key
+.env
+.env.local
+.env.*.local
+*.log

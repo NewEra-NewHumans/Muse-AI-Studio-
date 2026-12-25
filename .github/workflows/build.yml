@@ -1,0 +1,41 @@
+name: Build Desktop Apps
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            cmd: npx electron-builder --win
+          - os: macos-latest
+            cmd: npx electron-builder --mac
+          - os: ubuntu-latest
+            cmd: npx electron-builder --linux
+
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'npm'
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run build
+      - run: ${{ matrix.cmd }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: muse-ai-studio-${{ matrix.os }}
+          path: |
+            releases/*.exe
+            releases/*.dmg
+            releases/*.zip
+            releases/*.AppImage
+            releases/*.tar.gz
