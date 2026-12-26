@@ -361,17 +361,70 @@ export function PromptsLibraryView() {
   );
 }
 
+declare global {
+  interface Window {
+    museDesktop?: {
+      isElectron?: boolean;
+      openAccountLogin?: (payload: { accountId: string; name?: string; loginUrl?: string }) => Promise<{ ok: boolean; cookieCount?: number; partition?: string; error?: string }>;
+    };
+  }
+}
+
 export function MuseAccountsView() {
   const { showToast } = useMuseStore();
   const [accounts, setAccounts] = useState<MuseAccount[]>([]);
+  const [addMode, setAddMode] = useState<'browser' | 'huohu' | 'apikey'>('browser');
   const [name, setName] = useState('');
+  const [loginUrl, setLoginUrl] = useState('https://muse.ai');
   const [baseUrl, setBaseUrl] = useState('https://api.openai.com/v1');
   const [secret, setSecret] = useState('');
+  const [huohuInfo, setHuohuInfo] = useState<{ connected: boolean; url: string; message: string } | null>(null);
+  const [busy, setBusy] = useState(false);
 
   const load = () => api.listMuseAccounts().then(setAccounts);
   useEffect(() => {
     load().catch(() => {});
   }, []);
+
+  const handleBrowserLogin = async (existingAccount?: MuseAccount) => {
+    if (!window.museDesktop?.openAccountLogin) {
+      showToast('内置官方登录窗口仅在桌面端应用中可用，请使用桌面版软件或切换到火狐多账户/API Key');
+      return;
+    }
+    setBusy(true);
+    try {
+      let acc = existingAccount;
+      if (!acc) {
+        acc = await api.addMuseAccount({
+          name: name || `Muse 账号 ${accounts.length + 1}`,
+          authMode: 'browser-session',
+          baseUrl: loginUrl,
+        });
+      }
+      const res = await window.museDesktop.openAccountLogin({
+        accountId: acc.id,
+        name: acc.name,
+        loginUrl: acc.base_url || loginUrl,
+      });
+      if (res.ok) {
+        await api.updateMuseAccount(acc.id, {
+          status: 'active',
+          health: 'healthy',
+          authMode: 'browser-session',
+          note: `官方窗口已登录 (${res.cookieCount ?? 0} cookies)`,
+        });
+        setName('');
+        showToast(`登录成功！已保存独立会话 (${res.cookieCount ?? 0} 条凭证)`);
+      } else {
+        showToast(res.error || '未检测到登录会话 Cookie，请完成登录后再关闭窗口');
+      }
+      await load();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '登录失败');
+    } finally {
+      setBusy(false);
+    }
+  };
 
   return (
     <div className="h-full overflow-y-auto bg-zinc-950 p-6">
@@ -380,45 +433,145 @@ export function MuseAccountsView() {
           <h2 className="flex items-center gap-2 text-lg font-bold">
             <Users className="h-5 w-5 text-sky-400" /> Muse 账号池（最多 5 个账号）
           </h2>
-          <p className="text-xs text-zinc-400">采用 AES-256-GCM 本地加密保存凭证，不保存明文密码；无法查询的额度显示为「未知」。</p>
+          <p className="text-xs text-zinc-400">
+            支持「内置官方浏览器窗口隔离登录」、「对接火狐多账户管理」及「API Key / Token」，不保存明文密码；无法查询的额度显示为「未知」。
+          </p>
         </div>
 
-        <div className="rounded-2xl border border-zinc-800 bg-zinc-900/60 p-4 text-xs space-y-3">
-          <div className="grid gap-2 sm:grid-cols-3">
-            <input value={name} onChange={(e) => setName(e.target.value)} placeholder="账号名称（如 Muse-01）" className="rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2" />
-            <input value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} placeholder="接口地址 Base URL" className="rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2" />
-            <input type="password" value={secret} onChange={(e) => setSecret(e.target.value)} placeholder="Session Token / API Key" className="rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2" />
+        <div className="rounded-2xl border border-zinc-800 bg-zinc-900/60 p-4 text-xs space-y-3.5">
+          <div className="flex flex-wrap gap-1.5 border-b border-zinc-800 pb-3">
+            {[
+              { id: 'browser', label: '方案 B · 内置官方窗口登录（推荐）' },
+              { id: 'huohu', label: '方案 C · 对接火狐多账户管理 (19774)' },
+              { id: 'apikey', label: 'API Key / Token 手动添加' },
+            ].map((m) => (
+              <button
+                key={m.id}
+                type="button"
+                onClick={() => setAddMode(m.id as typeof addMode)}
+                className={`rounded-xl px-3 py-1.5 text-xs font-medium transition ${
+                  addMode === m.id ? 'bg-sky-600 text-white' : 'bg-zinc-950 text-zinc-400 hover:text-zinc-200'
+                }`}
+              >
+                {m.label}
+              </button>
+            ))}
           </div>
-          <button
-            type="button"
-            disabled={accounts.length >= 5}
-            onClick={async () => {
-              try {
-                await api.addMuseAccount({ name: name || `Muse 账号 ${accounts.length + 1}`, baseUrl, secret });
-                setName('');
-                setSecret('');
-                load();
-                showToast('已添加账号');
-              } catch (err) {
-                showToast(err instanceof Error ? err.message : '添加失败');
-              }
-            }}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-sky-600 px-4 py-2 font-semibold text-white disabled:opacity-40"
-          >
-            <Plus className="h-3.5 w-3.5" /> 添加账号 ({accounts.length}/5)
-          </button>
+
+          {addMode === 'browser' && (
+            <div className="space-y-3">
+              <div className="grid gap-2 sm:grid-cols-2">
+                <input value={name} onChange={(e) => setName(e.target.value)} placeholder="账号备注名（如 Muse-01）" className="rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2" />
+                <input value={loginUrl} onChange={(e) => setLoginUrl(e.target.value)} placeholder="官方登录页地址（如 https://muse.ai）" className="rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2" />
+              </div>
+              <div className="flex flex-wrap items-center gap-3">
+                <button
+                  type="button"
+                  disabled={busy || accounts.length >= 5}
+                  onClick={() => handleBrowserLogin()}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-sky-600 px-4 py-2 font-semibold text-white hover:bg-sky-500 disabled:opacity-40"
+                >
+                  <Plus className="h-3.5 w-3.5" /> {busy ? '等待登录窗口关闭...' : `打开独立登录窗口 (${accounts.length}/5)`}
+                </button>
+                <span className="text-[11px] text-zinc-400">每个账号拥有独立隔离 Cookie 会话，在弹出窗口完成官方登录后关闭窗口即可自动激活。</span>
+              </div>
+            </div>
+          )}
+
+          {addMode === 'huohu' && (
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const st = await api.huohuStatus();
+                    setHuohuInfo(st);
+                    showToast(st.message);
+                  }}
+                  className="rounded-xl border border-zinc-700 bg-zinc-950 px-3.5 py-2 hover:bg-zinc-800"
+                >
+                  检测火狐多账户管理状态
+                </button>
+                <button
+                  type="button"
+                  disabled={busy || accounts.length >= 5}
+                  onClick={async () => {
+                    setBusy(true);
+                    try {
+                      const res = await api.huohuSync();
+                      await load();
+                      showToast(`已从火狐多账户管理同步 ${res.added} 个账号`);
+                    } catch (err) {
+                      showToast(err instanceof Error ? err.message : '同步失败');
+                    } finally {
+                      setBusy(false);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 font-semibold text-white hover:bg-emerald-500 disabled:opacity-40"
+                >
+                  一键同步火狐账号 ({accounts.length}/5)
+                </button>
+              </div>
+              {huohuInfo && (
+                <div className={`rounded-xl border p-2.5 text-[11px] ${huohuInfo.connected ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300' : 'border-amber-500/40 bg-amber-500/10 text-amber-300'}`}>
+                  {huohuInfo.message} ({huohuInfo.url})
+                </div>
+              )}
+            </div>
+          )}
+
+          {addMode === 'apikey' && (
+            <div className="space-y-3">
+              <div className="grid gap-2 sm:grid-cols-3">
+                <input value={name} onChange={(e) => setName(e.target.value)} placeholder="账号名称（如 Muse-01）" className="rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2" />
+                <input value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} placeholder="接口地址 Base URL" className="rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2" />
+                <input type="password" value={secret} onChange={(e) => setSecret(e.target.value)} placeholder="Session Token / API Key" className="rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2" />
+              </div>
+              <button
+                type="button"
+                disabled={accounts.length >= 5}
+                onClick={async () => {
+                  try {
+                    await api.addMuseAccount({ name: name || `Muse 账号 ${accounts.length + 1}`, baseUrl, secret });
+                    setName('');
+                    setSecret('');
+                    load();
+                    showToast('已添加账号');
+                  } catch (err) {
+                    showToast(err instanceof Error ? err.message : '添加失败');
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-sky-600 px-4 py-2 font-semibold text-white disabled:opacity-40"
+              >
+                <Plus className="h-3.5 w-3.5" /> 添加账号 ({accounts.length}/5)
+              </button>
+            </div>
+          )}
         </div>
 
         <div className="space-y-2.5">
           {accounts.map((a) => (
             <div key={a.id} className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-zinc-800 bg-zinc-900/60 p-4 text-xs">
               <div>
-                <div className="font-semibold text-zinc-100">{a.name}</div>
-                <div className="text-[11px] text-zinc-500">
-                  凭证：{a.secret_masked || '未登录'} · 健康度：{a.health} · 额度：{a.quota_remaining ?? '未知'}
+                <div className="flex items-center gap-2">
+                  <span className="font-semibold text-zinc-100">{a.name}</span>
+                  <span className="rounded bg-zinc-800 px-1.5 py-0.5 text-[10px] text-zinc-400">{a.auth_mode}</span>
+                </div>
+                <div className="mt-0.5 text-[11px] text-zinc-500">
+                  凭证：{a.secret_masked || a.note || '未登录'} · 健康度：{a.health} · 额度：{a.quota_remaining ?? '未知'}
                 </div>
               </div>
               <div className="flex items-center gap-2">
+                {a.auth_mode === 'browser-session' && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => handleBrowserLogin(a)}
+                    className="rounded-lg border border-sky-500/40 bg-sky-500/10 px-2.5 py-1 text-[11px] text-sky-300 hover:bg-sky-500/20"
+                  >
+                    登录/重登
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={async () => {

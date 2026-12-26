@@ -108,6 +108,8 @@ export const api = {
   updateMuseAccount: (id: string, patch: Record<string, unknown>) =>
     req<MuseAccount>(`/api/muse/accounts/${id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(patch) }),
   deleteMuseAccount: (id: string) => req(`/api/muse/accounts/${id}`, { method: 'DELETE' }),
+  huohuStatus: () => req<{ connected: boolean; url: string; message: string }>('/api/huohu/status'),
+  huohuSync: () => req<{ ok: boolean; added: number; accounts: MuseAccount[] }>('/api/huohu/sync', { method: 'POST' }),
   listProviders: () => req<ModelProvider[]>('/api/providers'),
   updateProvider: (id: string, patch: Record<string, unknown>) =>
     req(`/api/providers/${id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(patch) }),

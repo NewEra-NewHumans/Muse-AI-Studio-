@@ -116,6 +116,10 @@ export async function executeGenerationTask(params: {
   const apiKey = (account ? decryptSecret(account.encrypted_secret) : '') || (defaultProvider ? decryptSecret(defaultProvider.encrypted_api_key) : '');
   const baseUrl = (account?.base_url || defaultProvider?.base_url || '').replace(/\/$/, '');
 
+  if (account?.provider === 'huohu-bridge') {
+    throw new Error('该账号通过本机「火狐多账户管理」(127.0.0.1:19774) 桥接，请确保火狐多账户管理已开启并通过其任务通道提交');
+  }
+
   if (!apiKey || !baseUrl) {
     throw new Error(
       `未配置有效的${params.kind === 'image' ? '生图' : '生视频'}接口密钥或 Muse 账号凭证。请先在「Muse 账号池」或「设置 -> 模型接口」中配置真实凭证。`

@@ -32,6 +32,7 @@ import {
   processAudioFile,
 } from './ffmpeg.ts';
 import { runSmartMatching } from './matcher.ts';
+import { getHuohuBridgeStatus, listHuohuAccounts, syncHuohuAccountsToPool } from './huohuBridge.ts';
 import { addMuseAccount, executeGenerationTask, listMuseAccountsSafe } from './pool.ts';
 import { fetchCloudCatalog, fetchCloudFonts, fetchCloudItem, fetchCloudPlan, importCloudItemToLocal } from './subtitleCloud.ts';
 import { listWindowsSapiVoices, synthesizeSpeech } from './voice.ts';
@@ -632,9 +633,11 @@ app.post('/api/muse/accounts', (req, res) => {
 app.patch('/api/muse/accounts/:id', (req, res) => {
   const existing = sqlite.prepare('SELECT * FROM muse_accounts WHERE id = ?').get(req.params.id);
   if (!existing) return res.status(404).json({ error: '账号不存在' });
-  const { name, status, secret, baseUrl, proxyUrl, note } = req.body ?? {};
+  const { name, status, health, authMode, secret, baseUrl, proxyUrl, note } = req.body ?? {};
   if (name !== undefined) sqlite.prepare('UPDATE muse_accounts SET name = ? WHERE id = ?').run(name, req.params.id);
   if (status !== undefined) sqlite.prepare('UPDATE muse_accounts SET status = ? WHERE id = ?').run(status, req.params.id);
+  if (health !== undefined) sqlite.prepare('UPDATE muse_accounts SET health = ? WHERE id = ?').run(health, req.params.id);
+  if (authMode !== undefined) sqlite.prepare('UPDATE muse_accounts SET auth_mode = ? WHERE id = ?').run(authMode, req.params.id);
   if (baseUrl !== undefined) sqlite.prepare('UPDATE muse_accounts SET base_url = ? WHERE id = ?').run(baseUrl, req.params.id);
   if (proxyUrl !== undefined) sqlite.prepare('UPDATE muse_accounts SET proxy_url = ? WHERE id = ?').run(proxyUrl, req.params.id);
   if (note !== undefined) sqlite.prepare('UPDATE muse_accounts SET note = ? WHERE id = ?').run(note, req.params.id);
@@ -642,6 +645,26 @@ app.patch('/api/muse/accounts/:id', (req, res) => {
     sqlite.prepare("UPDATE muse_accounts SET encrypted_secret = ?, status = 'active', health = 'healthy' WHERE id = ?").run(encryptSecret(secret.trim()), req.params.id);
   }
   res.json(listMuseAccountsSafe().find((a) => a.id === req.params.id));
+});
+
+app.get('/api/huohu/status', async (_req, res) => {
+  res.json(await getHuohuBridgeStatus());
+});
+
+app.get('/api/huohu/accounts', async (_req, res) => {
+  try {
+    res.json({ ok: true, accounts: await listHuohuAccounts() });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : '读取火狐多账户失败' });
+  }
+});
+
+app.post('/api/huohu/sync', async (_req, res) => {
+  try {
+    res.json({ ok: true, ...(await syncHuohuAccountsToPool()) });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : '同步火狐多账户失败' });
+  }
 });
 
 app.delete('/api/muse/accounts/:id', (req, res) => {

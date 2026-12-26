@@ -1,4 +1,4 @@
-const { app, BrowserWindow } = require('electron');
+const { app, BrowserWindow, ipcMain, session } = require('electron');
 const { spawn } = require('node:child_process');
 const fs = require('node:fs');
 const net = require('node:net');
@@ -115,6 +115,7 @@ function createWindow() {
     webPreferences: {
       nodeIntegration: false,
       contextIsolation: true,
+      preload: path.join(__dirname, 'preload.cjs'),
     },
   });
 
@@ -143,6 +144,49 @@ app.on('second-instance', () => {
 
 app.whenReady().then(async () => {
   if (!gotLock) return;
+
+  // Plan B: Isolated official browser login window (per-account partition, no plaintext passwords)
+  ipcMain.handle('muse:open-account-login', async (_event, payload = {}) => {
+    const rawUrl = String(payload.loginUrl || 'https://muse.ai').trim();
+    let parsed;
+    try {
+      parsed = new URL(rawUrl);
+    } catch {
+      return { ok: false, error: '无效的登录网址' };
+    }
+    if (parsed.protocol !== 'https:' && !rawUrl.startsWith('http://127.0.0.1')) {
+      return { ok: false, error: '仅支持 https:// 官方登录网址' };
+    }
+
+    const safeAccId = String(payload.accountId || `acc-${Date.now()}`).replace(/[^a-zA-Z0-9_-]/g, '');
+    const partition = `persist:muse-acc-${safeAccId}`;
+    const ses = session.fromPartition(partition);
+
+    return await new Promise((resolve) => {
+      const loginWin = new BrowserWindow({
+        width: 1080,
+        height: 760,
+        parent: mainWindow || undefined,
+        title: `官方账号登录 · ${payload.name || safeAccId}（关闭窗口即保存会话）`,
+        autoHideMenuBar: true,
+        webPreferences: {
+          partition,
+          nodeIntegration: false,
+          contextIsolation: true,
+        },
+      });
+      loginWin.loadURL(parsed.toString());
+      loginWin.on('closed', async () => {
+        try {
+          const cookies = await ses.cookies.get({});
+          resolve({ ok: cookies.length > 0, cookieCount: cookies.length, partition });
+        } catch (err) {
+          resolve({ ok: false, error: err instanceof Error ? err.message : '读取会话失败' });
+        }
+      });
+    });
+  });
+
   createWindow();
   const port = await findFreePort(3100);
   startBackendServer(port);
