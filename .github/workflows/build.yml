@@ -16,11 +16,11 @@ jobs:
       matrix:
         include:
           - os: windows-latest
-            cmd: npx electron-builder --win --publish always
+            cmd: npx electron-builder --win --publish never
           - os: macos-latest
-            cmd: npx electron-builder --mac --publish always
+            cmd: npx electron-builder --mac --publish never
           - os: ubuntu-latest
-            cmd: npx electron-builder --linux --publish always
+            cmd: npx electron-builder --linux --publish never
 
     runs-on: ${{ matrix.os }}
     env:
@@ -35,6 +35,15 @@ jobs:
       - run: npm run typecheck
       - run: npm run build
       - run: ${{ matrix.cmd }}
+      - name: Upload to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        run: |
+          shopt -s nullglob
+          files=(releases/*.exe releases/*.dmg releases/*.zip releases/*.AppImage releases/*.tar.gz)
+          if [ ${#files[@]} -gt 0 ]; then
+            gh release upload "${GITHUB_REF_NAME}" "${files[@]}" --clobber
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: muse-ai-studio-${{ matrix.os }}
