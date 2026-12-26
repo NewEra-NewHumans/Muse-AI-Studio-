@@ -6,6 +6,9 @@ on:
     tags:
       - 'v*'
 
+permissions:
+  contents: write
+
 jobs:
   build:
     strategy:
@@ -13,13 +16,15 @@ jobs:
       matrix:
         include:
           - os: windows-latest
-            cmd: npx electron-builder --win
+            cmd: npx electron-builder --win --publish always
           - os: macos-latest
-            cmd: npx electron-builder --mac
+            cmd: npx electron-builder --mac --publish always
           - os: ubuntu-latest
-            cmd: npx electron-builder --linux
+            cmd: npx electron-builder --linux --publish always
 
     runs-on: ${{ matrix.os }}
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
