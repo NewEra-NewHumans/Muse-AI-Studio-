@@ -1,6 +1,6 @@
 {
   "name": "muse-ai-studio",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "private": true,
   "main": "electron/main.cjs",
   "type": "module",
@@ -19,6 +19,7 @@
     "@xyflow/react": "^12.4.4",
     "adm-zip": "^0.6.1",
     "cors": "^2.8.5",
+    "electron-updater": "^6.8.11",
     "express": "^4.21.2",
     "lucide-react": "^0.469.0",
     "multer": "^1.4.5-lts.1",
@@ -51,6 +52,13 @@
     "directories": {
       "output": "releases"
     },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "NewEra-NewHumans",
+        "repo": "Muse-AI-Studio-"
+      }
+    ],
     "files": [
       "dist/**/*",
       "server/**/*",
@@ -70,8 +78,20 @@
       "icon": "build/icon.png",
       "category": "public.app-category.video",
       "target": [
-        { "target": "dmg", "arch": ["arm64", "x64"] },
-        { "target": "zip", "arch": ["arm64", "x64"] }
+        {
+          "target": "dmg",
+          "arch": [
+            "arm64",
+            "x64"
+          ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "arm64",
+            "x64"
+          ]
+        }
       ]
     },
     "linux": {

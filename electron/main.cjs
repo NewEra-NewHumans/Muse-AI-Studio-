@@ -1,4 +1,5 @@
 const { app, BrowserWindow, clipboard, ipcMain, session } = require('electron');
+const { autoUpdater } = require('electron-updater');
 const { spawn } = require('node:child_process');
 const fs = require('node:fs');
 const net = require('node:net');
@@ -178,7 +179,14 @@ app.whenReady().then(async () => {
           partition,
           nodeIntegration: false,
           contextIsolation: true,
+          sandbox: true,
         },
+      });
+      loginWin.webContents.setWindowOpenHandler(({ url }) => {
+        if (typeof url === 'string' && url.startsWith('https://')) {
+          loginWin.loadURL(url);
+        }
+        return { action: 'deny' };
       });
       loginWin.loadURL(parsed.toString());
 
@@ -537,6 +545,45 @@ app.whenReady().then(async () => {
   });
 
   createWindow();
+
+  // Auto-update setup (GitHub Releases via electron-updater, active in packaged builds)
+  const sendUpdateStatus = (payload) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('muse:update-status', payload);
+    }
+  };
+  autoUpdater.autoDownload = true;
+  autoUpdater.autoInstallOnAppQuit = true;
+  autoUpdater.on('checking-for-update', () => sendUpdateStatus({ status: 'checking' }));
+  autoUpdater.on('update-available', (info) => sendUpdateStatus({ status: 'available', version: info?.version }));
+  autoUpdater.on('update-not-available', () => sendUpdateStatus({ status: 'not-available' }));
+  autoUpdater.on('download-progress', (p) => sendUpdateStatus({ status: 'downloading', percent: Math.round(p?.percent || 0) }));
+  autoUpdater.on('update-downloaded', (info) => sendUpdateStatus({ status: 'downloaded', version: info?.version }));
+  autoUpdater.on('error', (err) => sendUpdateStatus({ status: 'error', message: err?.message || '检查更新失败' }));
+
+  ipcMain.handle('muse:check-update', async () => {
+    if (!app.isPackaged) {
+      return { ok: false, message: '当前为开发源码运行模式，打包安装版会自动检测 GitHub Releases 更新' };
+    }
+    try {
+      const res = await autoUpdater.checkForUpdates();
+      return { ok: true, version: res?.updateInfo?.version };
+    } catch (err) {
+      return { ok: false, message: err instanceof Error ? err.message : '检查更新失败' };
+    }
+  });
+  ipcMain.handle('muse:install-update', () => {
+    if (app.isPackaged) {
+      autoUpdater.quitAndInstall(false, true);
+    }
+  });
+
+  if (app.isPackaged) {
+    setTimeout(() => {
+      autoUpdater.checkForUpdates().catch(() => {});
+    }, 3500);
+  }
+
   const port = await findFreePort(3100);
   startBackendServer(port);
   const ready = await waitForServer(port);

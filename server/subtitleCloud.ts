@@ -161,17 +161,38 @@ export async function fetchCloudPlan(planCode: string) {
   return await resp.json();
 }
 
+function assertSafeCatalogAssetUrl(rawUrl: string): string {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    throw new Error('无效的远程资源 URL');
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    throw new Error(`不允许的资源协议: ${parsed.protocol}`);
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (host === '169.254.169.254' || host === 'metadata.google.internal' || host.endsWith('.internal')) {
+    throw new Error('禁止访问云元数据或内部保留地址');
+  }
+  return parsed.toString();
+}
+
 async function downloadToCacheIfNeeded(remoteUrl: string, localFilename: string): Promise<{ filePath: string; cached: boolean }> {
+  const safeUrl = assertSafeCatalogAssetUrl(remoteUrl);
   const safeName = localFilename.replace(/[^a-zA-Z0-9._-]/g, '_');
   const target = path.join(SUBTITLE_CACHE_DIR, safeName);
   if (fs.existsSync(target) && fs.statSync(target).size > 0) {
     return { filePath: target, cached: true };
   }
-  const resp = await fetch(remoteUrl, { headers: HEADERS, signal: AbortSignal.timeout(30000) });
+  const resp = await fetch(safeUrl, { headers: HEADERS, redirect: 'error', signal: AbortSignal.timeout(30000) });
   if (!resp.ok) {
-    throw new Error(`下载资源失败: ${remoteUrl} (HTTP ${resp.status})`);
+    throw new Error(`下载资源失败: ${safeUrl} (HTTP ${resp.status})`);
   }
   const buf = Buffer.from(await resp.arrayBuffer());
+  if (buf.byteLength > 100 * 1024 * 1024) {
+    throw new Error('远程资源超过 100MB 大小限制');
+  }
   fs.writeFileSync(target, buf);
   return { filePath: target, cached: false };
 }

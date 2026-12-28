@@ -430,7 +430,7 @@ function getOrCreateSecretKey(): Buffer {
     return Buffer.from(fs.readFileSync(SECRET_KEY_FILE, 'utf8').trim(), 'hex');
   }
   const key = crypto.randomBytes(32);
-  fs.writeFileSync(SECRET_KEY_FILE, key.toString('hex'), 'utf8');
+  fs.writeFileSync(SECRET_KEY_FILE, key.toString('hex'), { encoding: 'utf8', mode: 0o600 });
   return key;
 }
 const MASTER_KEY = getOrCreateSecretKey();

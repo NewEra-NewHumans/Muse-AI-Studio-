@@ -367,6 +367,9 @@ declare global {
         capturedMediaUrl?: string;
         error?: string;
       }>;
+      checkForUpdates?: () => Promise<{ ok: boolean; version?: string; message?: string }>;
+      installUpdate?: () => Promise<void>;
+      onUpdateStatus?: (cb: (data: { status: string; version?: string; percent?: number; message?: string }) => void) => () => void;
     };
   }
 }

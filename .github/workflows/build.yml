@@ -40,7 +40,7 @@ jobs:
         shell: bash
         run: |
           shopt -s nullglob
-          files=(releases/*.exe releases/*.dmg releases/*.zip releases/*.AppImage releases/*.tar.gz)
+          files=(releases/*.exe releases/*.dmg releases/*.zip releases/*.AppImage releases/*.tar.gz releases/*.yml releases/*.blockmap)
           if [ ${#files[@]} -gt 0 ]; then
             gh release upload "${GITHUB_REF_NAME}" "${files[@]}" --clobber
           fi
