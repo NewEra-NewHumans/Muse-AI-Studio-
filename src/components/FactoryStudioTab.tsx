@@ -787,13 +787,13 @@ export function FactoryStudioTab({
                 )}
               </div>
               <p className="text-[11px] text-zinc-400">
-                字幕效果、动态边框、粒子特效、动画元素均从姊妹资源库实时拉取。把资源库链接粘贴进来连接一次（带 `?sort=latest` 也可），之后打开不用再填。
+                字幕效果、动态边框、粒子特效、动画元素均从字幕资源库实时拉取。把资源库链接粘贴进来连接一次（带 `?sort=latest` 也可），之后打开不用再填。
               </p>
               <div className="flex gap-2">
                 <input
                   value={cloudUrlInput}
                   onChange={(e) => setCloudUrlInput(e.target.value)}
-                  placeholder="粘贴姊妹资源库链接，如 https://tl-subtitle-cloud.wheeler2026.workers.dev/"
+                  placeholder="粘贴字幕资源库链接，如 https://tl-subtitle-cloud.wheeler2026.workers.dev/"
                   className="flex-1 rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs text-zinc-100"
                 />
                 <button
@@ -966,7 +966,7 @@ export function FactoryStudioTab({
             <div className="space-y-3">
               {!cloudConnected ? (
                 <div className="rounded-2xl border border-dashed border-zinc-700 p-10 text-center text-zinc-400">
-                  请先在上方粘贴姊妹资源库链接并点击「连接」，连接成功后即可在此浏览并点选真实资源。
+                  请先在上方粘贴字幕资源库链接并点击「连接」，连接成功后即可在此浏览并点选真实资源。
                 </div>
               ) : (
                 <>
