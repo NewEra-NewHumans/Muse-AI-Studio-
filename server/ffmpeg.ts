@@ -1,18 +1,37 @@
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { MEDIA_DIR, ROOT_DIR } from './db.ts';
 
 const execFileAsync = promisify(execFile);
+const require = createRequire(import.meta.url);
+
+function getBundledBinary(name: 'ffmpeg' | 'ffprobe'): string {
+  try {
+    if (name === 'ffmpeg') {
+      const p = require('ffmpeg-static') as string | null;
+      if (typeof p === 'string' && p && fs.existsSync(p)) return p;
+    } else {
+      const mod = require('ffprobe-static') as { path?: string } | null;
+      if (mod?.path && fs.existsSync(mod.path)) return mod.path;
+    }
+  } catch {
+    // fallback if bundled package is unavailable
+  }
+  return '';
+}
 
 function resolveBinary(name: 'ffmpeg' | 'ffprobe'): string {
+  const ext = process.platform === 'win32' ? '.exe' : '';
+  const binName = `${name}${ext}`;
   const candidates = [
-    process.env.MUSE_STUDIO_TOOLS_DIR ? path.join(process.env.MUSE_STUDIO_TOOLS_DIR, `${name}.exe`) : '',
-    process.env.MUSEFLOW_TOOLS_DIR ? path.join(process.env.MUSEFLOW_TOOLS_DIR, `${name}.exe`) : '',
-    path.join(ROOT_DIR, 'tools', `${name}.exe`),
-    `C:\\ffmpeg-7.1.1-essentials_build\\bin\\${name}.exe`,
-    `C:\\Users\\DELL\\.gemini\\antigravity\\scratch\\MuseCanvasApp\\tools\\${name}.exe`,
+    process.env.MUSE_STUDIO_TOOLS_DIR ? path.join(process.env.MUSE_STUDIO_TOOLS_DIR, binName) : '',
+    process.env.MUSEFLOW_TOOLS_DIR ? path.join(process.env.MUSEFLOW_TOOLS_DIR, binName) : '',
+    path.join(ROOT_DIR, 'tools', binName),
+    getBundledBinary(name),
+    process.platform === 'win32' ? `C:\\ffmpeg-7.1.1-essentials_build\\bin\\${binName}` : '',
     name,
   ].filter(Boolean);
   for (const candidate of candidates) {
