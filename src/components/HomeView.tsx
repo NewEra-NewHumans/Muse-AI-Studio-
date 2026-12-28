@@ -18,7 +18,7 @@ import { useMuseStore } from '../store/useMuseStore';
 import type { AssetItem, BatchJob, MuseAccount } from '../types';
 
 export function HomeView() {
-  const { setActiveTab, openCanvas, setActiveFactoryProjectId } = useMuseStore();
+  const { setActiveTab, setActiveFactoryProjectId } = useMuseStore();
   const [summary, setSummary] = useState<{
     recentCanvases: Array<{ id: string; name: string; description: string; updated_at: string }>;
     recentVideoProjects: Array<{ id: string; name: string; description: string; category: string; updated_at: string }>;
@@ -43,61 +43,32 @@ export function HomeView() {
         <div className="flex flex-wrap items-end justify-between gap-4">
           <div>
             <div className="inline-flex items-center gap-2 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-3 py-1 text-[11px] font-medium text-emerald-300">
-              <Sparkles className="h-3.5 w-3.5" /> 双核心 AI 内容生产平台 · 统一底座
+              <Sparkles className="h-3.5 w-3.5" /> AI Video Factory · 规模化智能视频生产平台
             </div>
             <h1 className="mt-3 text-2xl font-bold tracking-tight text-zinc-100 sm:text-3xl">Muse AI Studio</h1>
             <p className="mt-1 text-sm text-zinc-400">
-              通过 <span className="text-zinc-200">Muse Infinite Canvas</span> 完成创意探索，再通过{' '}
-              <span className="text-zinc-200">AI Video Factory</span> 完成规模化批量视频生产。
+              集批量文案、智能素材匹配、AI 配音、字幕特效与 FFmpeg 自动合成于一体的桌面视频生产工作台。
             </p>
           </div>
           <div className="flex items-center gap-2 text-xs text-zinc-400">
             <span className="rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-1.5">
               统一资产库：<strong className="text-zinc-100">{totalAssets}</strong> 项
             </span>
-            <span className="rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-1.5">
-              Muse 账号：<strong className="text-zinc-100">{summary?.accounts.length ?? 0}/5</strong>
-            </span>
           </div>
         </div>
 
-        {/* Dual Core Hero Entry Cards */}
-        <div className="grid gap-5 md:grid-cols-2">
-          <div className="group relative overflow-hidden rounded-2xl border border-zinc-800 bg-gradient-to-br from-zinc-900 via-zinc-900 to-violet-950/30 p-6 transition hover:border-violet-500/50">
-            <div className="flex items-start justify-between">
-              <div className="flex h-12 w-12 items-center justify-center rounded-xl border border-violet-500/30 bg-violet-500/15 text-violet-300">
-                <LayoutGrid className="h-6 w-6" />
-              </div>
-              <span className="rounded-full border border-violet-500/30 bg-violet-500/10 px-2.5 py-0.5 text-[11px] text-violet-300">
-                核心模块一 · 创意工作流
-              </span>
-            </div>
-            <h2 className="mt-5 text-xl font-bold text-zinc-100">Muse Infinite Canvas</h2>
-            <p className="mt-2 text-sm leading-relaxed text-zinc-400">
-              自由创作、AI 生图、生视频、Agent 智能工作流、节点连接。支持 10 路并行裂变、尾帧续接与右键直发视频工厂。
-            </p>
-            <div className="mt-6 flex items-center gap-3">
-              <button
-                type="button"
-                onClick={() => setActiveTab('canvas')}
-                className="inline-flex items-center gap-2 rounded-xl bg-violet-600 px-4 py-2.5 text-xs font-semibold text-white shadow-lg shadow-violet-600/20 transition hover:bg-violet-500"
-              >
-                进入无限画布 <ArrowRight className="h-4 w-4" />
-              </button>
-              <span className="text-xs text-zinc-500">{summary?.recentCanvases.length ?? 0} 个画布项目</span>
-            </div>
-          </div>
-
+        {/* Core Hero Entry Card */}
+        <div>
           <div className="group relative overflow-hidden rounded-2xl border border-zinc-800 bg-gradient-to-br from-zinc-900 via-zinc-900 to-emerald-950/30 p-6 transition hover:border-emerald-500/50">
             <div className="flex items-start justify-between">
               <div className="flex h-12 w-12 items-center justify-center rounded-xl border border-emerald-500/30 bg-emerald-500/15 text-emerald-300">
                 <Factory className="h-6 w-6" />
               </div>
               <span className="rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 text-[11px] text-emerald-300">
-                核心模块二 · 规模化生产
+                核心工作台 · 规模化生产
               </span>
             </div>
-            <h2 className="mt-5 text-xl font-bold text-zinc-100">AI Video Factory</h2>
+            <h2 className="mt-5 text-xl font-bold text-zinc-100">AI Video Factory（视频工厂）</h2>
             <p className="mt-2 text-sm leading-relaxed text-zinc-400">
               批量文案、智能素材匹配、AI 配音、字幕特效、自动合成、批量导出。支持 Excel 导入、7 层匹配审核与 FFmpeg 并发压制。
             </p>
@@ -124,20 +95,11 @@ export function HomeView() {
               </h3>
             </div>
             <div className="space-y-2">
-              {summary?.recentCanvases.map((c) => (
-                <button
-                  key={c.id}
-                  type="button"
-                  onClick={() => openCanvas(c.id)}
-                  className="flex w-full items-center justify-between rounded-xl border border-zinc-800/80 bg-zinc-950/60 px-3 py-2 text-left text-xs transition hover:border-violet-500/40"
-                >
-                  <div>
-                    <div className="font-medium text-zinc-200">{c.name}</div>
-                    <div className="text-[11px] text-zinc-500">无限画布 · {new Date(c.updated_at).toLocaleDateString('zh-CN')}</div>
-                  </div>
-                  <Play className="h-3.5 w-3.5 text-zinc-500" />
-                </button>
-              ))}
+              {(summary?.recentVideoProjects.length ?? 0) === 0 && (
+                <div className="rounded-xl border border-dashed border-zinc-800 p-4 text-center text-xs text-zinc-500">
+                  暂无生产项目，点击上方「进入视频工厂」创建
+                </div>
+              )}
               {summary?.recentVideoProjects.map((vp) => (
                 <button
                   key={vp.id}
@@ -171,7 +133,7 @@ export function HomeView() {
             <div className="space-y-2">
               {(summary?.recentBatches.length ?? 0) === 0 && (summary?.runningTasks.length ?? 0) === 0 && (
                 <div className="rounded-xl border border-dashed border-zinc-800 p-6 text-center text-xs text-zinc-500">
-                  暂无运行中任务，可在无限画布或视频工厂启动任务
+                  暂无运行中任务，可在视频工厂启动批量生产任务
                 </div>
               )}
               {summary?.recentBatches.map((b) => (
@@ -188,32 +150,18 @@ export function HomeView() {
             </div>
           </div>
 
-          {/* Muse Accounts & Asset Stats */}
+          {/* Asset Stats */}
           <div className="rounded-2xl border border-zinc-800 bg-zinc-900/60 p-5">
             <div className="mb-3 flex items-center justify-between">
               <h3 className="flex items-center gap-2 text-sm font-semibold text-zinc-100">
-                <Users className="h-4 w-4 text-sky-400" /> Muse 账号池 & 资产统计
+                <Layers className="h-4 w-4 text-sky-400" /> 素材资产统计
               </h3>
-              <button type="button" onClick={() => setActiveTab('accounts')} className="text-[11px] text-zinc-400 hover:text-zinc-200">
-                管理账号
+              <button type="button" onClick={() => setActiveTab('assets')} className="text-[11px] text-zinc-400 hover:text-zinc-200">
+                查看资产库
               </button>
             </div>
             <div className="space-y-2">
-              {(summary?.accounts.length ?? 0) === 0 ? (
-                <div className="rounded-xl border border-dashed border-zinc-800 p-4 text-center text-xs text-zinc-500">
-                  尚未添加 Muse 账号（最多支持 5 个）
-                </div>
-              ) : (
-                summary?.accounts.map((a) => (
-                  <div key={a.id} className="flex items-center justify-between rounded-xl border border-zinc-800/80 bg-zinc-950/60 px-3 py-2 text-xs">
-                    <span className="text-zinc-200">{a.name}</span>
-                    <span className="text-[11px] text-zinc-400">
-                      {a.status} · 额度：{a.quota_remaining ?? '未知'}
-                    </span>
-                  </div>
-                ))
-              )}
-              <div className="mt-3 grid grid-cols-3 gap-2 pt-2">
+              <div className="grid grid-cols-3 gap-2 pt-1">
                 {['image', 'video', 'audio'].map((k) => {
                   const found = summary?.assetStats.find((s) => s.kind === k);
                   return (

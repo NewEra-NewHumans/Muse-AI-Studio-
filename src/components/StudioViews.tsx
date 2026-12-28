@@ -8,6 +8,7 @@ import {
   Image as ImageIcon,
   LayoutGrid,
   Loader2,
+  Pencil,
   Plus,
   RefreshCw,
   Search,
@@ -161,7 +162,7 @@ export function AssetsLibraryView() {
             <h2 className="flex items-center gap-2 text-lg font-bold">
               <FolderOpen className="h-5 w-5 text-sky-400" /> 统一素材资源库
             </h2>
-            <p className="text-xs text-zinc-400">无限画布与视频工厂共享同一份资产存储与 SHA-256 去重索引</p>
+            <p className="text-xs text-zinc-400">视频工厂与创作工作台共享同一份资产存储与 SHA-256 去重索引</p>
           </div>
           <div className="flex items-center gap-2">
             <input
@@ -251,17 +252,6 @@ export function AssetsLibraryView() {
                     className="text-emerald-400 hover:underline"
                   >
                     发往视频工厂
-                  </button>
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      const res = await api.sendFactoryToCanvas({ newCanvasName: `画布 · ${it.name}`, items: [{ title: it.name, videoUrl: it.url }] });
-                      await useMuseStore.getState().loadCanvases();
-                      openCanvas(res.canvasId);
-                    }}
-                    className="text-violet-400 hover:underline"
-                  >
-                    画布打开
                   </button>
                   <button
                     type="button"
@@ -365,7 +355,18 @@ declare global {
   interface Window {
     museDesktop?: {
       isElectron?: boolean;
-      openAccountLogin?: (payload: { accountId: string; name?: string; loginUrl?: string }) => Promise<{ ok: boolean; cookieCount?: number; partition?: string; error?: string }>;
+      openAccountLogin?: (payload: { accountId: string; name?: string; loginUrl?: string; prompt?: string }) => Promise<{
+        ok: boolean;
+        cookieCount?: number;
+        partition?: string;
+        detectedName?: string;
+        detectedAccount?: string;
+        detectedQuota?: number | null;
+        detectedQuotaText?: string;
+        currentUrl?: string;
+        capturedMediaUrl?: string;
+        error?: string;
+      }>;
     };
   }
 }
@@ -380,6 +381,8 @@ export function MuseAccountsView() {
   const [secret, setSecret] = useState('');
   const [huohuInfo, setHuohuInfo] = useState<{ connected: boolean; url: string; message: string } | null>(null);
   const [busy, setBusy] = useState(false);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editingName, setEditingName] = useState('');
 
   const load = () => api.listMuseAccounts().then(setAccounts);
   useEffect(() => {
@@ -407,14 +410,34 @@ export function MuseAccountsView() {
         loginUrl: acc.base_url || loginUrl,
       });
       if (res.ok) {
-        await api.updateMuseAccount(acc.id, {
+        const noteParts: string[] = [];
+        if (res.detectedAccount) noteParts.push(`账号：${res.detectedAccount}`);
+        if (res.detectedQuotaText) noteParts.push(`额度：${res.detectedQuotaText}`);
+        noteParts.push(`官方窗口已登录 (${res.cookieCount ?? 0} cookies)`);
+
+        const patch: Record<string, unknown> = {
           status: 'active',
           health: 'healthy',
           authMode: 'browser-session',
-          note: `官方窗口已登录 (${res.cookieCount ?? 0} cookies)`,
-        });
+          note: noteParts.join(' · '),
+        };
+        const isDefaultOrUuid = !existingAccount || existingAccount.name.startsWith('Muse 账号 ') || /^[0-9a-f]{8}-[0-9a-f]{4}-/i.test(existingAccount.name);
+        if (res.detectedName && isDefaultOrUuid) {
+          patch.name = res.detectedName;
+        }
+        if (typeof res.detectedQuota === 'number') {
+          patch.quotaRemaining = res.detectedQuota;
+        }
+        await api.updateMuseAccount(acc.id, patch);
         setName('');
-        showToast(`登录成功！已保存独立会话 (${res.cookieCount ?? 0} 条凭证)`);
+        const extra = [
+          res.detectedName && `昵称 ${res.detectedName}`,
+          res.detectedAccount && `账号 ${res.detectedAccount}`,
+          res.detectedQuotaText || (typeof res.detectedQuota === 'number' ? `额度 ${res.detectedQuota}` : ''),
+        ]
+          .filter(Boolean)
+          .join(' / ');
+        showToast(extra ? `登录成功！已识别：${extra}` : `登录成功！已保存独立会话 (${res.cookieCount ?? 0} 条凭证)`);
       } else {
         showToast(res.error || '未检测到登录会话 Cookie，请完成登录后再关闭窗口');
       }
@@ -431,7 +454,7 @@ export function MuseAccountsView() {
       <div className="mx-auto max-w-4xl space-y-5">
         <div>
           <h2 className="flex items-center gap-2 text-lg font-bold">
-            <Users className="h-5 w-5 text-sky-400" /> Muse 账号池（最多 5 个账号）
+            <Users className="h-5 w-5 text-sky-400" /> Muse 账号池（已接入 {accounts.length} 个 · 不限数量）
           </h2>
           <p className="text-xs text-zinc-400">
             支持「内置官方浏览器窗口隔离登录」、「对接火狐多账户管理」及「API Key / Token」，不保存明文密码；无法查询的额度显示为「未知」。
@@ -467,11 +490,11 @@ export function MuseAccountsView() {
               <div className="flex flex-wrap items-center gap-3">
                 <button
                   type="button"
-                  disabled={busy || accounts.length >= 5}
+                  disabled={busy}
                   onClick={() => handleBrowserLogin()}
                   className="inline-flex items-center gap-1.5 rounded-xl bg-sky-600 px-4 py-2 font-semibold text-white hover:bg-sky-500 disabled:opacity-40"
                 >
-                  <Plus className="h-3.5 w-3.5" /> {busy ? '等待登录窗口关闭...' : `打开独立登录窗口 (${accounts.length}/5)`}
+                  <Plus className="h-3.5 w-3.5" /> {busy ? '等待登录窗口关闭...' : `打开独立登录窗口 (当前 ${accounts.length} 个)`}
                 </button>
                 <span className="text-[11px] text-zinc-400">每个账号拥有独立隔离 Cookie 会话，在弹出窗口完成官方登录后关闭窗口即可自动激活。</span>
               </div>
@@ -494,7 +517,7 @@ export function MuseAccountsView() {
                 </button>
                 <button
                   type="button"
-                  disabled={busy || accounts.length >= 5}
+                  disabled={busy}
                   onClick={async () => {
                     setBusy(true);
                     try {
@@ -509,7 +532,7 @@ export function MuseAccountsView() {
                   }}
                   className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 font-semibold text-white hover:bg-emerald-500 disabled:opacity-40"
                 >
-                  一键同步火狐账号 ({accounts.length}/5)
+                  一键同步火狐账号 (当前 {accounts.length} 个)
                 </button>
               </div>
               {huohuInfo && (
@@ -529,7 +552,6 @@ export function MuseAccountsView() {
               </div>
               <button
                 type="button"
-                disabled={accounts.length >= 5}
                 onClick={async () => {
                   try {
                     await api.addMuseAccount({ name: name || `Muse 账号 ${accounts.length + 1}`, baseUrl, secret });
@@ -543,7 +565,7 @@ export function MuseAccountsView() {
                 }}
                 className="inline-flex items-center gap-1.5 rounded-xl bg-sky-600 px-4 py-2 font-semibold text-white disabled:opacity-40"
               >
-                <Plus className="h-3.5 w-3.5" /> 添加账号 ({accounts.length}/5)
+                <Plus className="h-3.5 w-3.5" /> 添加账号 (当前 {accounts.length} 个)
               </button>
             </div>
           )}
@@ -554,11 +576,53 @@ export function MuseAccountsView() {
             <div key={a.id} className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-zinc-800 bg-zinc-900/60 p-4 text-xs">
               <div>
                 <div className="flex items-center gap-2">
-                  <span className="font-semibold text-zinc-100">{a.name}</span>
+                  {editingId === a.id ? (
+                    <form
+                      className="flex items-center gap-1.5"
+                      onSubmit={async (e) => {
+                        e.preventDefault();
+                        const nextName = editingName.trim();
+                        if (nextName) {
+                          await api.updateMuseAccount(a.id, { name: nextName });
+                          await load();
+                        }
+                        setEditingId(null);
+                      }}
+                    >
+                      <input
+                        autoFocus
+                        value={editingName}
+                        onChange={(e) => setEditingName(e.target.value)}
+                        className="rounded-lg border border-sky-500/60 bg-zinc-950 px-2 py-0.5 text-xs text-zinc-100 outline-none"
+                        placeholder="输入名称（如 Mica）"
+                      />
+                      <button type="submit" className="rounded bg-sky-600 px-2 py-0.5 text-[10px] text-white">
+                        保存
+                      </button>
+                      <button type="button" onClick={() => setEditingId(null)} className="rounded bg-zinc-800 px-2 py-0.5 text-[10px] text-zinc-400">
+                        取消
+                      </button>
+                    </form>
+                  ) : (
+                    <>
+                      <span className="font-semibold text-zinc-100">{a.name}</span>
+                      <button
+                        type="button"
+                        title="修改账号名称（如 Mica）"
+                        onClick={() => {
+                          setEditingId(a.id);
+                          setEditingName(a.name);
+                        }}
+                        className="text-zinc-500 hover:text-sky-400"
+                      >
+                        <Pencil className="h-3 w-3" />
+                      </button>
+                    </>
+                  )}
                   <span className="rounded bg-zinc-800 px-1.5 py-0.5 text-[10px] text-zinc-400">{a.auth_mode}</span>
                 </div>
                 <div className="mt-0.5 text-[11px] text-zinc-500">
-                  凭证：{a.secret_masked || a.note || '未登录'} · 健康度：{a.health} · 额度：{a.quota_remaining ?? '未知'}
+                  凭证：{a.secret_masked || a.note || '未登录'} · 健康度：{a.health} · 额度：{a.quota_remaining !== null ? a.quota_remaining.toLocaleString() : '未知'}
                 </div>
               </div>
               <div className="flex items-center gap-2">

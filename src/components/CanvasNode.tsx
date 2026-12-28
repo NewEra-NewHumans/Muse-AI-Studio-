@@ -1,4 +1,4 @@
-import { Handle, Position, type NodeProps } from '@xyflow/react';
+import { Handle, NodeResizer, Position, type NodeProps } from '@xyflow/react';
 import {
   Bot,
   Box,
@@ -54,7 +54,7 @@ function NodeIcon({ kind }: { kind: NodeKind }) {
   }
 }
 
-export function CanvasNode({ id, data }: NodeProps) {
+export function CanvasNode({ id, data, selected }: NodeProps) {
   const nodeData = data as MuseNodeData;
   const meta = NODE_META[nodeData.nodeType] ?? NODE_META.prompt;
   const {
@@ -92,14 +92,53 @@ export function CanvasNode({ id, data }: NodeProps) {
     });
   };
 
+  const openInMuseWindow = async () => {
+    const promptText = String(nodeData.prompt || nodeData.content || '').trim();
+    if (promptText) {
+      navigator.clipboard?.writeText(promptText).catch(() => {});
+    }
+    if (!window.museDesktop?.openAccountLogin) {
+      showToast('已复制提示词，请在桌面端「Muse 账号池」或浏览器中打开 https://muse.ai/ 生成');
+      return;
+    }
+    try {
+      const accounts = await api.listMuseAccounts();
+      const chosen = accounts.find((a) => a.status === 'active' && a.auth_mode === 'browser-session') || accounts[0];
+      if (!chosen) {
+        showToast('请先在「Muse 账号池」登录一个 Muse 账号');
+        return;
+      }
+      showToast(`已复制并自动填入提示词，正在打开账号「${chosen.name}」的 Muse 窗口...`);
+      const res = await window.museDesktop.openAccountLogin({
+        accountId: chosen.id,
+        name: chosen.name,
+        loginUrl: chosen.base_url || 'https://muse.ai/',
+        prompt: promptText,
+      });
+      if (res?.capturedMediaUrl) {
+        updateNodeData(id, { mediaUrl: res.capturedMediaUrl, status: 'done', error: undefined });
+        showToast('已自动接收 Muse 窗口下载的生成结果并绑定到当前节点！');
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '打开 Muse 窗口失败');
+    }
+  };
+
   return (
     <div
-      className={`w-72 rounded-2xl border bg-zinc-900/95 shadow-2xl backdrop-blur transition-colors ${meta.borderClass}`}
+      className={`h-full w-full min-w-[260px] rounded-2xl border bg-zinc-900/95 shadow-2xl backdrop-blur transition-colors ${meta.borderClass}`}
       onContextMenu={(e) => {
         e.preventDefault();
         sendToFactory();
       }}
     >
+      <NodeResizer
+        isVisible={Boolean(selected)}
+        minWidth={260}
+        minHeight={120}
+        lineClassName="!border-violet-400/70"
+        handleClassName="!h-2.5 !w-2.5 !rounded-sm !border !border-zinc-950 !bg-violet-400"
+      />
       <Handle type="target" position={Position.Left} className="!h-3 !w-3 !border-2 !border-zinc-900 !bg-zinc-300" />
       <Handle type="source" position={Position.Right} className="!h-3 !w-3 !border-2 !border-zinc-900 !bg-violet-400" />
 
@@ -198,14 +237,27 @@ export function CanvasNode({ id, data }: NodeProps) {
               {nodeData.mediaUrl && (
                 <div className="overflow-hidden rounded-xl border border-zinc-800 bg-zinc-950">
                   {nodeData.nodeType === 'image' ? (
-                    <img src={nodeData.mediaUrl} alt={nodeData.label} className="max-h-40 w-full object-cover" />
+                    <img src={nodeData.mediaUrl} alt={nodeData.label} className="max-h-56 w-full object-contain" />
                   ) : (
-                    <video src={nodeData.mediaUrl} controls className="max-h-40 w-full object-cover" />
+                    <video src={nodeData.mediaUrl} controls className="max-h-56 w-full object-contain" />
                   )}
                 </div>
               )}
 
-              {nodeData.error && <div className="rounded-lg bg-rose-500/10 p-2 text-[11px] text-rose-300">{nodeData.error}</div>}
+              {nodeData.error && (
+                <div className="space-y-1.5 rounded-lg bg-rose-500/10 p-2 text-[11px] text-rose-300">
+                  <div>{nodeData.error}</div>
+                  {nodeData.error.includes('browser-session') && (
+                    <button
+                      type="button"
+                      onClick={openInMuseWindow}
+                      className="inline-flex items-center gap-1 rounded-md bg-sky-600 px-2 py-1 text-[10px] font-semibold text-white hover:bg-sky-500"
+                    >
+                      打开已登录的 Muse 窗口并复制提示词
+                    </button>
+                  )}
+                </div>
+              )}
 
               <div className="flex items-center justify-between gap-1.5 pt-1">
                 <label className="cursor-pointer rounded-lg border border-zinc-700 px-2 py-1 text-[11px] text-zinc-300 hover:bg-zinc-800">
@@ -221,6 +273,14 @@ export function CanvasNode({ id, data }: NodeProps) {
                     <Scissors className="inline h-3 w-3 mr-1" /> 尾帧续接
                   </button>
                 )}
+                <button
+                  type="button"
+                  onClick={openInMuseWindow}
+                  title="复制提示词并在已登录的 Muse 官方窗口中直接生成"
+                  className="rounded-lg border border-sky-500/40 bg-sky-500/10 px-2 py-1 text-[11px] text-sky-300 hover:bg-sky-500/20"
+                >
+                  Muse 窗口
+                </button>
                 <button
                   type="button"
                   disabled={nodeData.status === 'running'}

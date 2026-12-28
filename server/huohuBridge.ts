@@ -60,14 +60,9 @@ export async function syncHuohuAccountsToPool() {
   if (remote.length === 0) {
     throw new Error('「火狐多账户管理」当前没有可用账号');
   }
-  const existingCount = (sqlite.prepare('SELECT COUNT(*) as c FROM muse_accounts').get() as { c: number }).c;
-  const slots = Math.max(0, 5 - existingCount);
-  if (slots === 0) {
-    throw new Error('Muse 账号池已满（最多 5 个账号），请先删除不需要的账号');
-  }
   const now = new Date().toISOString();
   let added = 0;
-  for (const acc of remote.slice(0, slots)) {
+  for (const acc of remote) {
     const id = `muse-hh-${acc.id.replace(/[^a-zA-Z0-9_-]/g, '')}-${Date.now()}`;
     sqlite
       .prepare(

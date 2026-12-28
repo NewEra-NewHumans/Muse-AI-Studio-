@@ -56,26 +56,17 @@ try {
   });
   console.log('2. Canvas & Agent OK: planned nodes =', agentPlan.nodes.length);
 
-  // 3. Muse Account Pool (max 5)
-  for (let i = 1; i <= 5; i++) {
+  // 3. Muse Account Pool (unlimited accounts)
+  for (let i = 1; i <= 6; i++) {
     await api('/api/muse/accounts', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ name: `Muse-${i}`, secret: `tok-${i}` }),
     });
   }
-  let rejected6th = false;
-  try {
-    await api('/api/muse/accounts', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name: 'Muse-6' }),
-    });
-  } catch {
-    rejected6th = true;
-  }
-  console.log('3. Muse Account Pool max-5 enforced:', rejected6th);
-  if (!rejected6th) throw new Error('6th account should be rejected');
+  const allAccs = await api('/api/muse/accounts');
+  console.log('3. Muse Account Pool unlimited OK, count =', allAccs.length);
+  if (allAccs.length !== 6) throw new Error('Expected 6 accounts');
 
   // 4. Video Factory: Project + 100 Texts + Real Video Upload + Smart Match + Lock
   const proj = await api('/api/factory/projects', {

@@ -305,14 +305,23 @@ export interface SubtitleStyleConfig {
   fontFamily?: string;
   fontsize?: number;
   color?: string;
+  highlightColor?: string;
   outlineColor?: string;
   outlineWidth?: number;
+  outlineEnabled?: boolean;
   shadow?: number;
   position?: 'bottom' | 'center' | 'top' | 'center-bottom';
   marginV?: number;
   bgBox?: boolean;
   bgColor?: string;
+  animation?: string;
   bold?: boolean;
+  posXPercent?: number; // 0..100
+  posYPercent?: number; // 0..100
+  scalePercent?: number; // 50..200
+  colors?: Record<string, unknown>;
+  typography?: Record<string, unknown>;
+  raw?: Record<string, unknown>;
 }
 
 export interface SubtitleCue {
@@ -372,17 +381,32 @@ export function writeAssFile(
   height: number,
   style: SubtitleStyleConfig = {}
 ): void {
-  const font = style.fontFamily || 'Microsoft YaHei';
-  const fontsize = style.fontsize || Math.round(width * 0.052);
-  const primary = hexToAssColor(style.color || '#FFFFFF', 0);
-  const outline = hexToAssColor(style.outlineColor || '#000000', 0);
-  const back = hexToAssColor(style.bgColor || '#000000', style.bgBox ? 80 : 180);
-  const borderStyle = style.bgBox ? 3 : 1;
-  const outlineW = style.outlineWidth ?? 3;
+  const raw = style.raw || {};
+  const colors = (style.colors || (raw.colors as Record<string, unknown>) || {}) as Record<string, unknown>;
+  const typo = (style.typography || (raw.typography as Record<string, unknown>) || {}) as Record<string, unknown>;
+
+  const font = String(style.fontFamily || typo.font_family || 'Microsoft YaHei');
+  const scaleFactor = Math.max(0.4, Math.min(2.5, (style.scalePercent ?? 100) / 100));
+  const fontsize = Math.round((style.fontsize || Math.round(width * 0.052)) * scaleFactor);
+  const baseTextHex = String(style.color || colors.text || '#FFFFFF');
+  const highTextHex = String(style.highlightColor || colors.highlight || '#FACC15');
+  const primary = hexToAssColor(baseTextHex, 0);
+  const secondary = hexToAssColor(highTextHex, 0);
+  const outline = hexToAssColor(String(style.outlineColor || colors.outline || '#000000'), 0);
+  const useBgBox = style.bgBox !== undefined ? style.bgBox : Boolean(colors.box_bg);
+  const back = hexToAssColor(String(style.bgColor || colors.box_bg || '#000000'), useBgBox ? 80 : 180);
+  const borderStyle = useBgBox ? 3 : 1;
+  const outlineEnabled = style.outlineEnabled !== undefined ? style.outlineEnabled : true;
+  const outlineW = outlineEnabled ? Number(style.outlineWidth ?? colors.outline_width_px ?? 3) : 0;
   const shadow = style.shadow ?? 2;
-  const alignment = style.position === 'top' ? 8 : style.position === 'center' ? 5 : 2;
+  const hasCustomPos = typeof style.posXPercent === 'number' && typeof style.posYPercent === 'number';
+  const alignment = hasCustomPos ? 5 : style.position === 'top' ? 8 : style.position === 'center' ? 5 : 2;
   const marginV = style.marginV ?? (style.position === 'center-bottom' ? Math.round(height * 0.18) : Math.round(height * 0.08));
-  const bold = style.bold === false ? 0 : -1;
+  const bold = style.bold === false || typo.bold === false ? 0 : -1;
+  const cx = Math.round(((style.posXPercent ?? 50) / 100) * width);
+  const cy = Math.round(((style.posYPercent ?? 68) / 100) * height);
+  const animName = String(style.animation || '原片默认');
+  const isStatic = animName === '静态无动效' || animName === '静态完整显示';
 
   const header = `[Script Info]
 ScriptType: v4.00+
@@ -392,14 +416,41 @@ ScaledBorderAndShadow: yes
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Default,${font},${fontsize},${primary},${primary},${outline},${back},${bold},0,0,0,100,100,0,0,${borderStyle},${outlineW},${shadow},${alignment},40,40,${marginV},1
+Style: Default,${font},${fontsize},${primary},${secondary},${outline},${back},${bold},0,0,0,100,100,0,0,${borderStyle},${outlineW},${shadow},${alignment},40,40,${marginV},1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 `;
-  const lines = cues.map(
-    (c) => `Dialogue: 0,${formatAssTime(c.start)},${formatAssTime(c.end)},Default,,0,0,0,,${c.text.replace(/\r?\n/g, '\\N')}`
-  );
+  const lines = cues.map((c) => {
+    const posPrefix = hasCustomPos
+      ? animName === '丝滑上浮'
+        ? `\\move(${cx},${cy + 26},${cx},${cy},0,180)`
+        : `\\pos(${cx},${cy})`
+      : '';
+    const enterAnim = isStatic
+      ? ''
+      : animName === '呼吸脉动'
+        ? `\\fad(160,100)\\t(0,500,\\fscx106\\fscy106)\\t(500,1000,\\fscx100\\fscy100)`
+        : `\\fad(120,80)\\fscx88\\fscy88\\t(0,130,\\fscx106\\fscy106)\\t(130,220,\\fscx100\\fscy100)`;
+    const prefix = posPrefix || enterAnim ? `{${posPrefix}${enterAnim}}` : '';
+
+    const cleanText = c.text.replace(/\r?\n/g, ' ').trim();
+    const words = cleanText.split(/\s+/).filter(Boolean);
+    if (isStatic || words.length <= 1) {
+      return `Dialogue: 0,${formatAssTime(c.start)},${formatAssTime(c.end)},Default,,0,0,0,,${prefix}${c.text.replace(/\r?\n/g, '\\N')}`;
+    }
+
+    const durMs = Math.max(300, Math.round((c.end - c.start) * 1000));
+    const stepMs = Math.max(120, Math.floor(durMs / words.length));
+    const animatedWords = words
+      .map((w, idx) => {
+        const t0 = idx * stepMs;
+        const t1 = Math.min(durMs, t0 + stepMs);
+        return `{\\1c${primary}\\t(${t0},${Math.min(durMs, t0 + 40)},\\1c${secondary}\\fscx112\\fscy112)\\t(${t1},${Math.min(durMs, t1 + 50)},\\1c${primary}\\fscx100\\fscy100)}${w}`;
+      })
+      .join(' ');
+    return `Dialogue: 0,${formatAssTime(c.start)},${formatAssTime(c.end)},Default,,0,0,0,,${prefix}${animatedWords}`;
+  });
   fs.writeFileSync(outPath, header + lines.join('\n') + '\n', 'utf8');
 }
 
@@ -479,7 +530,10 @@ export async function composeFactoryVideo(opts: FactoryComposeOptions): Promise<
   for (const ov of opts.overlays || []) {
     if (ov.filePath && fs.existsSync(ov.filePath)) {
       const ext = path.extname(ov.filePath).toLowerCase();
-      if (['.mp4', '.webm', '.mov'].includes(ext)) {
+      if (ext === '.webm') {
+        // libvpx-vp9 is required to preserve VP9 alpha channel (yuva420p) on .webm overlays
+        args.push('-c:v', 'libvpx-vp9', '-stream_loop', '-1', '-i', ov.filePath);
+      } else if (['.mp4', '.mov'].includes(ext)) {
         args.push('-stream_loop', '-1', '-i', ov.filePath);
       } else {
         args.push('-loop', '1', '-i', ov.filePath);
@@ -514,8 +568,18 @@ export async function composeFactoryVideo(opts: FactoryComposeOptions): Promise<
     const ovTag = `[ov${i}]`;
     const nextV = `[vov${i}]`;
     filters.push(`[${idx}:v]scale=${ovW}:${ovH}:force_original_aspect_ratio=decrease,format=rgba,colorchannelmixer=aa=${alpha}${ovTag}`);
-    const xExpr = overlay.x !== undefined ? String(overlay.x) : '(W-w)/2';
-    const yExpr = overlay.y !== undefined ? String(overlay.y) : '(H-h)/2';
+    const xExpr =
+      overlay.x !== undefined
+        ? overlay.x > 0 && overlay.x < 1
+          ? `W*${overlay.x.toFixed(4)}-w/2`
+          : String(overlay.x)
+        : '(W-w)/2';
+    const yExpr =
+      overlay.y !== undefined
+        ? overlay.y > 0 && overlay.y < 1
+          ? `H*${overlay.y.toFixed(4)}-h/2`
+          : String(overlay.y)
+        : '(H-h)/2';
     const enableClause =
       overlay.startTime !== undefined && overlay.endTime !== undefined
         ? `:enable='between(t,${overlay.startTime},${overlay.endTime})'`

@@ -23,7 +23,9 @@ import {
   sqlite,
 } from './db.ts';
 import {
+  buildSubtitleCuesFromText,
   checkFfmpegHealth,
+  composeFactoryVideo,
   dubVideoAudio,
   extractAudioWaveform,
   extractLastFrame,
@@ -34,7 +36,16 @@ import {
 import { runSmartMatching } from './matcher.ts';
 import { getHuohuBridgeStatus, listHuohuAccounts, syncHuohuAccountsToPool } from './huohuBridge.ts';
 import { addMuseAccount, executeGenerationTask, listMuseAccountsSafe } from './pool.ts';
-import { fetchCloudCatalog, fetchCloudFonts, fetchCloudItem, fetchCloudPlan, importCloudItemToLocal } from './subtitleCloud.ts';
+import {
+  connectSubtitleCloud,
+  disconnectSubtitleCloud,
+  fetchCloudCatalog,
+  fetchCloudFonts,
+  fetchCloudItem,
+  fetchCloudPlan,
+  getSavedCloudConfig,
+  importCloudItemToLocal,
+} from './subtitleCloud.ts';
 import { listWindowsSapiVoices, synthesizeSpeech } from './voice.ts';
 
 const app = express();
@@ -633,7 +644,7 @@ app.post('/api/muse/accounts', (req, res) => {
 app.patch('/api/muse/accounts/:id', (req, res) => {
   const existing = sqlite.prepare('SELECT * FROM muse_accounts WHERE id = ?').get(req.params.id);
   if (!existing) return res.status(404).json({ error: '账号不存在' });
-  const { name, status, health, authMode, secret, baseUrl, proxyUrl, note } = req.body ?? {};
+  const { name, status, health, authMode, secret, baseUrl, proxyUrl, note, quotaRemaining, quotaTotal } = req.body ?? {};
   if (name !== undefined) sqlite.prepare('UPDATE muse_accounts SET name = ? WHERE id = ?').run(name, req.params.id);
   if (status !== undefined) sqlite.prepare('UPDATE muse_accounts SET status = ? WHERE id = ?').run(status, req.params.id);
   if (health !== undefined) sqlite.prepare('UPDATE muse_accounts SET health = ? WHERE id = ?').run(health, req.params.id);
@@ -641,6 +652,8 @@ app.patch('/api/muse/accounts/:id', (req, res) => {
   if (baseUrl !== undefined) sqlite.prepare('UPDATE muse_accounts SET base_url = ? WHERE id = ?').run(baseUrl, req.params.id);
   if (proxyUrl !== undefined) sqlite.prepare('UPDATE muse_accounts SET proxy_url = ? WHERE id = ?').run(proxyUrl, req.params.id);
   if (note !== undefined) sqlite.prepare('UPDATE muse_accounts SET note = ? WHERE id = ?').run(note, req.params.id);
+  if (quotaRemaining !== undefined) sqlite.prepare('UPDATE muse_accounts SET quota_remaining = ? WHERE id = ?').run(quotaRemaining, req.params.id);
+  if (quotaTotal !== undefined) sqlite.prepare('UPDATE muse_accounts SET quota_total = ? WHERE id = ?').run(quotaTotal, req.params.id);
   if (typeof secret === 'string' && secret.trim() && !secret.includes('****')) {
     sqlite.prepare("UPDATE muse_accounts SET encrypted_secret = ?, status = 'active', health = 'healthy' WHERE id = ?").run(encryptSecret(secret.trim()), req.params.id);
   }
@@ -1194,6 +1207,24 @@ app.post('/api/voice/synthesize', async (req, res) => {
 });
 
 // Remote Subtitle & Effect Cloud + Local Templates
+app.get('/api/subtitle-cloud/config', (_req, res) => {
+  res.json(getSavedCloudConfig());
+});
+
+app.post('/api/subtitle-cloud/connect', async (req, res) => {
+  try {
+    const cfg = await connectSubtitleCloud(String(req.body?.url || ''));
+    res.json(cfg);
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : '连接资源库失败' });
+  }
+});
+
+app.post('/api/subtitle-cloud/disconnect', (_req, res) => {
+  disconnectSubtitleCloud();
+  res.json({ ok: true });
+});
+
 app.get('/api/subtitle-cloud/catalog', async (req, res) => {
   try {
     const { cat, sort, q, offset, limit } = req.query as Record<string, string>;
@@ -1401,6 +1432,83 @@ app.post('/api/factory/batch-jobs/:jobId/export-zip', (req, res) => {
   const zipPath = path.join(EXPORT_DIR, zipName);
   zip.writeZip(zipPath);
   res.json({ ok: true, count: items.length, url: `/exports/${zipName}`, filename: zipName });
+});
+
+app.post('/api/factory/compose-edition', async (req, res) => {
+  try {
+    const {
+      projectId = 'vproj-default',
+      editionName = '第1版',
+      videoUrl,
+      audioUrl,
+      bgmUrl,
+      scriptText = '',
+      subtitleStyle = {},
+      subtitlePos = { x: 50, y: 68, scale: 100 },
+      overlayUrls = [],
+      animationOverlay,
+      resolution = '1080p',
+      aspectRatio = '9:16',
+    } = req.body ?? {};
+    if (!videoUrl) return res.status(400).json({ error: '请先为该版本选择或导入视频素材' });
+
+    const videoPath = resolveMediaFile(String(videoUrl));
+    const audioPath = audioUrl ? resolveMediaFile(String(audioUrl)) : undefined;
+    const bgmPath = bgmUrl ? resolveMediaFile(String(bgmUrl)) : undefined;
+    const probe = audioPath ? await probeMedia(audioPath) : await probeMedia(videoPath);
+    const cues = String(scriptText).trim() ? buildSubtitleCuesFromText(String(scriptText), probe.duration || 6) : [];
+    const overlays: Array<{ filePath: string; opacity: number; scale: number; x?: number; y?: number }> = (
+      Array.isArray(overlayUrls) ? overlayUrls : []
+    )
+      .filter((u): u is string => typeof u === 'string' && u.startsWith('/media/'))
+      .map((u) => ({ filePath: resolveMediaFile(u), opacity: 0.92, scale: 1 }));
+    if (animationOverlay && typeof animationOverlay.url === 'string' && animationOverlay.url.startsWith('/media/')) {
+      const ax = Math.max(0.05, Math.min(0.95, Number(animationOverlay.x ?? 50) / 100));
+      const ay = Math.max(0.05, Math.min(0.95, Number(animationOverlay.y ?? 34) / 100));
+      const ascale = Math.max(0.1, Math.min(1.2, 0.42 * (Number(animationOverlay.scale ?? 100) / 100)));
+      overlays.push({
+        filePath: resolveMediaFile(animationOverlay.url),
+        opacity: 1,
+        x: ax,
+        y: ay,
+        scale: ascale,
+      });
+    }
+
+    const outName = `edition-${Date.now()}-${Math.random().toString(36).slice(2, 5)}.mp4`;
+    const outPath = path.join(MEDIA_DIR, outName);
+    await composeFactoryVideo({
+      videoPath,
+      audioPath,
+      bgmPath,
+      bgmVolume: 0.22,
+      subtitles: cues,
+      subtitleStyle: {
+        ...subtitleStyle,
+        posXPercent: Number(subtitlePos?.x ?? 50),
+        posYPercent: Number(subtitlePos?.y ?? 68),
+        scalePercent: Number(subtitlePos?.scale ?? 100),
+      },
+      overlays,
+      resolution,
+      aspectRatio,
+      outputPath: outPath,
+    });
+
+    const reg = await registerAssetFile({
+      filePath: outPath,
+      name: `${editionName}.mp4`,
+      url: `/media/${outName}`,
+      kind: 'video',
+      folder: `factory-${projectId}`,
+      sourceModule: 'factory',
+      tags: ['制作框导出', editionName],
+      deduplicate: false,
+    });
+    res.json({ ok: true, outputUrl: reg.asset.url, assetId: reg.asset.id });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : '合成失败' });
+  }
 });
 
 // 7. Direct FFmpeg Export (Canvas Merge / Tail Frame / Dubbing)

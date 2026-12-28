@@ -40,9 +40,6 @@ export function addMuseAccount(input: {
   note?: string;
 }) {
   const count = (sqlite.prepare('SELECT COUNT(*) as c FROM muse_accounts').get() as { c: number }).c;
-  if (count >= 5) {
-    throw new Error('Muse 账号池最多支持 5 个账号');
-  }
   const id = `muse-acc-${Date.now()}`;
   const now = new Date().toISOString();
   const hasSecret = Boolean(input.secret && input.secret.trim());
@@ -121,6 +118,11 @@ export async function executeGenerationTask(params: {
   }
 
   if (!apiKey || !baseUrl) {
+    if (account?.auth_mode === 'browser-session') {
+      throw new Error(
+        `账号「${account.name}」当前为网页会话登录（browser-session），尚无开放 API Key。请在「设置 -> 模型接口」填写生图/生视频的 API Key 与接口地址后再点击生成，或前往「Muse 账号池 -> 登录/重登」在网页窗口中直接创作。`
+      );
+    }
     throw new Error(
       `未配置有效的${params.kind === 'image' ? '生图' : '生视频'}接口密钥或 Muse 账号凭证。请先在「Muse 账号池」或「设置 -> 模型接口」中配置真实凭证。`
     );
@@ -178,30 +180,78 @@ export async function executeGenerationTask(params: {
     return { resultUrl: reg.asset.url, assetId: reg.asset.id, accountId: account?.id };
   }
 
-  // Video generation via configured HTTP video endpoint
-  const resp = await fetch(`${baseUrl}/videos/generations`, {
+  // Video generation via configured HTTP video endpoint (supports /videos/generations and standard async /videos + polling)
+  const videoPayload = {
+    model: defaultProvider?.model_name || 'muse-video-2.0',
+    prompt: params.prompt,
+    aspect_ratio: params.aspectRatio || '9:16',
+    resolution: params.resolution || '720p',
+    duration: params.duration || 5,
+    seconds: String(params.duration || 5),
+    reference_image: params.referenceImageUrl,
+    image_url: params.referenceImageUrl,
+  };
+  let resp = await fetch(`${baseUrl}/videos/generations`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
-    body: JSON.stringify({
-      model: defaultProvider?.model_name || 'muse-video-v1',
-      prompt: params.prompt,
-      aspect_ratio: params.aspectRatio || '9:16',
-      resolution: params.resolution || '720p',
-      duration: params.duration || 5,
-      reference_image: params.referenceImageUrl,
-    }),
+    body: JSON.stringify(videoPayload),
     signal: AbortSignal.timeout(180000),
   });
+  if (resp.status === 404 || resp.status === 405) {
+    resp = await fetch(`${baseUrl}/videos`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
+      body: JSON.stringify(videoPayload),
+      signal: AbortSignal.timeout(180000),
+    });
+  }
   if (!resp.ok) {
     throw new Error(`生视频接口返回 HTTP ${resp.status}: ${await resp.text()}`);
   }
-  const data = (await resp.json()) as { url?: string; video_url?: string; data?: Array<{ url?: string }> };
-  const remoteUrl = data.url || data.video_url || data.data?.[0]?.url;
+  let data = (await resp.json()) as {
+    id?: string;
+    status?: string;
+    url?: string;
+    video_url?: string;
+    error?: string | { message?: string };
+    data?: Array<{ url?: string }>;
+  };
+
+  // Poll async video task if an id is returned without a final url
+  let remoteUrl = data.url || data.video_url || data.data?.[0]?.url;
+  if (!remoteUrl && data.id) {
+    const taskId = data.id;
+    const deadline = Date.now() + 300000;
+    while (Date.now() < deadline) {
+      const st = String(data.status || '').toLowerCase();
+      if (st === 'failed' || st === 'error' || st === 'cancelled') {
+        const msg = typeof data.error === 'string' ? data.error : data.error?.message || '远端视频生成失败';
+        throw new Error(msg);
+      }
+      if (st === 'completed' || st === 'succeeded' || st === 'done') {
+        remoteUrl = data.url || data.video_url || data.data?.[0]?.url || `${baseUrl}/videos/${taskId}/content`;
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 3000));
+      const pollResp = await fetch(`${baseUrl}/videos/${taskId}`, {
+        headers: { Authorization: `Bearer ${apiKey}` },
+        signal: AbortSignal.timeout(30000),
+      });
+      if (!pollResp.ok) throw new Error(`轮询视频任务失败 HTTP ${pollResp.status}`);
+      data = (await pollResp.json()) as typeof data;
+      remoteUrl = data.url || data.video_url || data.data?.[0]?.url;
+      if (remoteUrl) break;
+    }
+  }
   if (!remoteUrl) {
     throw new Error('生视频接口未返回视频 URL');
   }
   const safeVidUrl = assertSafeRemoteMediaUrl(remoteUrl);
-  const vidResp = await fetch(safeVidUrl, { redirect: 'error', signal: AbortSignal.timeout(120000) });
+  const vidResp = await fetch(safeVidUrl, {
+    headers: safeVidUrl.startsWith(baseUrl) ? { Authorization: `Bearer ${apiKey}` } : undefined,
+    redirect: 'error',
+    signal: AbortSignal.timeout(120000),
+  });
   if (!vidResp.ok) throw new Error(`下载生成视频失败 HTTP ${vidResp.status}`);
   const vidBuf = Buffer.from(await vidResp.arrayBuffer());
   if (vidBuf.byteLength > 250 * 1024 * 1024) throw new Error('生成视频超过 250MB 限制');

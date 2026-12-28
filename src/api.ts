@@ -193,6 +193,15 @@ export const api = {
     }),
 
   // Subtitle Cloud & Templates
+  getCloudConfig: () =>
+    req<{ url: string; connected: boolean; categoryCounts?: Record<string, number>; total?: number }>('/api/subtitle-cloud/config'),
+  connectCloud: (url: string) =>
+    req<{ url: string; connected: boolean; categoryCounts?: Record<string, number>; total?: number }>('/api/subtitle-cloud/connect', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url }),
+    }),
+  disconnectCloud: () => req('/api/subtitle-cloud/disconnect', { method: 'POST' }),
   fetchCloudCatalog: (params: { cat?: string; sort?: string; q?: string; offset?: number; limit?: number }) => {
     const sp = new URLSearchParams();
     if (params.cat) sp.set('cat', params.cat);
@@ -205,10 +214,29 @@ export const api = {
     );
   },
   importCloudItem: (item: Record<string, unknown>) =>
-    req<{ ok: boolean; templateType: string; templateId: string }>('/api/subtitle-cloud/import', {
+    req<{ ok: boolean; templateType: string; templateId: string; localUrl?: string; style?: Record<string, unknown> }>('/api/subtitle-cloud/import', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ item }),
+    }),
+  composeEdition: (payload: {
+    projectId?: string;
+    editionName?: string;
+    videoUrl: string;
+    audioUrl?: string;
+    bgmUrl?: string;
+    scriptText?: string;
+    subtitleStyle?: Record<string, unknown>;
+    subtitlePos?: { x: number; y: number; scale: number };
+    overlayUrls?: string[];
+    animationOverlay?: { url: string; x: number; y: number; scale: number };
+    resolution?: string;
+    aspectRatio?: string;
+  }) =>
+    req<{ ok: boolean; outputUrl: string; assetId: string }>('/api/factory/compose-edition', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
     }),
   listSubtitleTemplates: () => req<Array<Record<string, unknown>>>('/api/factory/subtitle-templates'),
   listEffectTemplates: () => req<Array<Record<string, unknown>>>('/api/factory/effect-templates'),

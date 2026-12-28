@@ -32,6 +32,7 @@ import {
   Send,
   Sliders,
   Sparkles,
+  Trash2,
   Undo2,
   Upload,
   Wand2,
@@ -105,9 +106,16 @@ function CanvasInner() {
     showToast,
   } = useMuseStore();
 
-  const { fitView, setCenter, screenToFlowPosition } = useReactFlow();
+  const { fitView, setCenter, screenToFlowPosition, zoomIn, zoomOut, zoomTo } = useReactFlow();
   const viewport = useViewport();
   const activeCanvas = canvases.find((c) => c.id === activeCanvasId);
+  const selectedNodes = nodes.filter((n) => n.selected);
+  const deleteSelectedNodes = () => {
+    if (selectedNodes.length === 0) return;
+    const count = selectedNodes.length;
+    onNodesChange(selectedNodes.map((n) => ({ id: n.id, type: 'remove' as const })));
+    showToast(`已删除 ${count} 个选中节点`);
+  };
 
   // Left 4-tab panel: canvas | assets | prompts | nodes
   const [leftOpen, setLeftOpen] = useState(true);
@@ -120,6 +128,7 @@ function CanvasInner() {
   // Version history modal
   const [versionsOpen, setVersionsOpen] = useState(false);
   const [versions, setVersions] = useState<Array<{ id: string; label: string; created_at: string }>>([]);
+  const [paneMenu, setPaneMenu] = useState<{ x: number; y: number; flowPos: { x: number; y: number } } | null>(null);
 
   // Agent state
   const [messages, setMessages] = useState<ChatMsg[]>([
@@ -154,11 +163,16 @@ function CanvasInner() {
         copySelectedNodes();
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'v') {
         pasteNodes();
+      } else if (e.key === 'Delete' || e.key === 'Backspace') {
+        if (selectedNodes.length > 0) {
+          e.preventDefault();
+          deleteSelectedNodes();
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [saveActiveCanvas, undo, redo, copySelectedNodes, pasteNodes, showToast]);
+  }, [saveActiveCanvas, undo, redo, copySelectedNodes, pasteNodes, showToast, selectedNodes]);
 
   const handleDrop = (e: DragEvent<HTMLDivElement>) => {
     e.preventDefault();
@@ -321,7 +335,40 @@ function CanvasInner() {
               }}
             />
           </label>
-          <span className="rounded-lg bg-zinc-800 px-2 py-1 font-mono text-[11px] text-zinc-300">{Math.round(viewport.zoom * 100)}%</span>
+          <div className="inline-flex items-center rounded-lg border border-zinc-700 bg-zinc-900 text-[11px] text-zinc-300">
+            <button
+              type="button"
+              title="缩小画布"
+              onClick={() => zoomOut({ duration: 150 })}
+              className="rounded-l-lg px-2 py-1 hover:bg-zinc-800"
+            >
+              -
+            </button>
+            <button
+              type="button"
+              title="重置为 100%"
+              onClick={() => zoomTo(1, { duration: 150 })}
+              className="border-x border-zinc-700 px-2 py-1 font-mono hover:bg-zinc-800"
+            >
+              {Math.round(viewport.zoom * 100)}%
+            </button>
+            <button
+              type="button"
+              title="放大画布"
+              onClick={() => zoomIn({ duration: 150 })}
+              className="px-2 py-1 hover:bg-zinc-800"
+            >
+              +
+            </button>
+            <button
+              type="button"
+              title="适应画布"
+              onClick={() => fitView({ padding: 0.2, duration: 200 })}
+              className="rounded-r-lg border-l border-zinc-700 px-2 py-1 hover:bg-zinc-800"
+            >
+              适应
+            </button>
+          </div>
           <button
             type="button"
             onClick={() => saveActiveCanvas().then(() => showToast('已保存当前画布'))}
@@ -473,6 +520,19 @@ function CanvasInner() {
             nodeTypes={nodeTypes}
             panActivationKeyCode="Space"
             selectionOnDrag
+            deleteKeyCode={['Backspace', 'Delete']}
+            minZoom={0.15}
+            maxZoom={2.5}
+            onPaneContextMenu={(e) => {
+              e.preventDefault();
+              setPaneMenu({
+                x: Math.min(e.clientX, window.innerWidth - 260),
+                y: Math.min(e.clientY, window.innerHeight - 360),
+                flowPos: screenToFlowPosition({ x: e.clientX, y: e.clientY }),
+              });
+            }}
+            onPaneClick={() => setPaneMenu(null)}
+            onMoveStart={() => setPaneMenu(null)}
             fitView
             className="bg-zinc-950"
           >
@@ -480,6 +540,94 @@ function CanvasInner() {
             <Controls className="!bg-zinc-900 !border-zinc-800" />
             <MiniMap className="!bg-zinc-900 !border-zinc-800" nodeColor="#7c3aed" />
           </ReactFlow>
+
+          {selectedNodes.length > 0 && (
+            <div className="absolute bottom-4 left-1/2 z-40 flex -translate-x-1/2 items-center gap-2 rounded-2xl border border-zinc-700 bg-zinc-900/95 px-3.5 py-2 text-xs shadow-2xl backdrop-blur">
+              <span className="text-zinc-300">
+                已选中 <strong className="text-violet-300">{selectedNodes.length}</strong> 个节点
+              </span>
+              <button
+                type="button"
+                onClick={copySelectedNodes}
+                className="rounded-lg border border-zinc-700 px-2.5 py-1 text-[11px] text-zinc-200 hover:bg-zinc-800"
+              >
+                复制 (Ctrl+C)
+              </button>
+              <button
+                type="button"
+                onClick={deleteSelectedNodes}
+                className="inline-flex items-center gap-1 rounded-lg bg-rose-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-rose-500"
+              >
+                <Trash2 className="h-3 w-3" /> 删除选中 (Delete)
+              </button>
+            </div>
+          )}
+
+          {paneMenu && (
+            <div
+              style={{ left: paneMenu.x, top: paneMenu.y }}
+              className="fixed z-50 w-60 rounded-2xl border border-zinc-700/80 bg-zinc-900/95 p-2 text-xs shadow-2xl backdrop-blur-md"
+              onContextMenu={(e) => e.preventDefault()}
+            >
+              <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
+                在此处添加节点
+              </div>
+              <div className="mt-1 grid grid-cols-2 gap-1">
+                {QUICK_ADD_BUTTONS.map((btn) => {
+                  const Icon = btn.icon;
+                  return (
+                    <button
+                      key={btn.kind}
+                      type="button"
+                      onClick={() => {
+                        addNode(btn.kind, {}, paneMenu.flowPos);
+                        setPaneMenu(null);
+                      }}
+                      className="flex items-center gap-2 rounded-xl px-2.5 py-2 text-left text-[11px] text-zinc-200 transition hover:bg-violet-600/25 hover:text-white"
+                    >
+                      <Icon className="h-3.5 w-3.5 shrink-0 text-violet-400" />
+                      <span className="truncate">{btn.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+              <div className="my-1.5 border-t border-zinc-800" />
+              <div className="grid grid-cols-2 gap-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    autoLayoutNodes();
+                    setPaneMenu(null);
+                  }}
+                  className="rounded-lg px-2 py-1.5 text-[11px] text-zinc-300 hover:bg-zinc-800"
+                >
+                  自动布局
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    fitView({ padding: 0.2, duration: 200 });
+                    setPaneMenu(null);
+                  }}
+                  className="rounded-lg px-2 py-1.5 text-[11px] text-zinc-300 hover:bg-zinc-800"
+                >
+                  适应画布
+                </button>
+              </div>
+              {selectedNodes.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    deleteSelectedNodes();
+                    setPaneMenu(null);
+                  }}
+                  className="mt-1.5 flex w-full items-center justify-center gap-1 rounded-lg bg-rose-600/90 px-2 py-1.5 text-[11px] font-semibold text-white hover:bg-rose-500"
+                >
+                  <Trash2 className="h-3 w-3" /> 删除选中 ({selectedNodes.length})
+                </button>
+              )}
+            </div>
+          )}
         </div>
 
         {/* Right AI Agent Drawer */}

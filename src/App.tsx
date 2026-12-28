@@ -1,26 +1,17 @@
 import {
   Activity,
   Factory,
-  Film,
   FolderOpen,
   HardDrive,
   Home,
-  Image as ImageIcon,
-  LayoutGrid,
   Settings,
-  Users,
-  Wand2,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { api } from './api';
 import { HomeView } from './components/HomeView';
-import { InfiniteCanvas } from './components/InfiniteCanvas';
 import { SendToFactoryModal } from './components/SendToFactoryModal';
 import {
   AssetsLibraryView,
-  MediaStudioView,
-  MuseAccountsView,
-  PromptsLibraryView,
   SettingsView,
   TaskCenterView,
 } from './components/StudioViews';
@@ -30,28 +21,22 @@ import type { HealthInfo } from './types';
 
 const NAV_ITEMS: Array<{ id: NavTab; label: string; enLabel: string; icon: typeof Home }> = [
   { id: 'home', label: '首页', enLabel: 'Home', icon: Home },
-  { id: 'canvas', label: '无限画布', enLabel: 'Canvas', icon: LayoutGrid },
   { id: 'factory', label: '视频工厂', enLabel: 'Factory', icon: Factory },
-  { id: 'image-studio', label: 'Muse 生图', enLabel: 'Image', icon: ImageIcon },
-  { id: 'video-studio', label: 'Muse 生视频', enLabel: 'Video', icon: Film },
   { id: 'assets', label: '素材资源库', enLabel: 'Assets', icon: FolderOpen },
-  { id: 'prompts', label: '提示词库', enLabel: 'Prompts', icon: Wand2 },
-  { id: 'accounts', label: 'Muse 账号池', enLabel: 'Accounts', icon: Users },
   { id: 'tasks', label: '任务中心', enLabel: 'Tasks', icon: Activity },
   { id: 'settings', label: '设置', enLabel: 'Settings', icon: Settings },
 ];
 
 export function App() {
-  const { activeTab, setActiveTab, loadCanvases, toast, lang } = useMuseStore();
+  const { activeTab, setActiveTab, toast, lang } = useMuseStore();
   const [health, setHealth] = useState<HealthInfo | null>(null);
 
   useEffect(() => {
-    loadCanvases().catch(() => {});
     const refreshHealth = () => api.health().then(setHealth).catch(() => {});
     refreshHealth();
     const timer = setInterval(refreshHealth, 8000);
     return () => clearInterval(timer);
-  }, [loadCanvases]);
+  }, []);
 
   const storageMb = health ? (health.storageBytes / (1024 * 1024)).toFixed(1) : '0.0';
 
@@ -124,13 +109,8 @@ export function App() {
       {/* Main Content */}
       <main className="relative flex-1 overflow-hidden">
         {activeTab === 'home' && <HomeView />}
-        {activeTab === 'canvas' && <InfiniteCanvas />}
         {activeTab === 'factory' && <VideoFactoryView />}
-        {activeTab === 'image-studio' && <MediaStudioView mode="image" />}
-        {activeTab === 'video-studio' && <MediaStudioView mode="video" />}
         {activeTab === 'assets' && <AssetsLibraryView />}
-        {activeTab === 'prompts' && <PromptsLibraryView />}
-        {activeTab === 'accounts' && <MuseAccountsView />}
         {activeTab === 'tasks' && <TaskCenterView />}
         {activeTab === 'settings' && <SettingsView />}
 

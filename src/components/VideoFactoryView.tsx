@@ -26,6 +26,7 @@ import {
 import { useEffect, useRef, useState } from 'react';
 import { api } from '../api';
 import { useMuseStore } from '../store/useMuseStore';
+import { FactoryStudioTab } from './FactoryStudioTab';
 import type {
   AudioAssetItem,
   BatchJob,
@@ -36,13 +37,13 @@ import type {
   VideoProject,
 } from '../types';
 
-type FactorySubTab = 'batch' | 'matching' | 'audio' | 'videos' | 'cloud' | 'settings';
+type FactorySubTab = 'studio' | 'batch' | 'matching' | 'audio' | 'videos' | 'settings';
 
 export function VideoFactoryView() {
   const { activeFactoryProjectId, setActiveFactoryProjectId, showToast, openCanvas } = useMuseStore();
 
   const [projects, setProjects] = useState<VideoProject[]>([]);
-  const [subTab, setSubTab] = useState<FactorySubTab>('batch');
+  const [subTab, setSubTab] = useState<FactorySubTab>('studio');
   const [texts, setTexts] = useState<TextDocumentItem[]>([]);
   const [audios, setAudios] = useState<AudioAssetItem[]>([]);
   const [videos, setVideos] = useState<VideoAssetItem[]>([]);
@@ -175,26 +176,6 @@ export function VideoFactoryView() {
       clearInterval(timer);
     };
   }, [activeJobId]);
-
-  const loadCloudCatalog = async (cat = cloudCat, sort = cloudSort, q = cloudQuery) => {
-    setCloudLoading(true);
-    setCloudError(null);
-    try {
-      const res = await api.fetchCloudCatalog({ cat, sort, q, limit: 24 });
-      setCloudItems(res.items || []);
-      setCloudTotal(res.total || 0);
-    } catch (err) {
-      setCloudError(err instanceof Error ? err.message : '无法连接远程字幕特效库');
-    } finally {
-      setCloudLoading(false);
-    }
-  };
-
-  useEffect(() => {
-    if (subTab === 'cloud' && cloudItems.length === 0 && !cloudError) {
-      loadCloudCatalog();
-    }
-  }, [subTab]);
 
   // Handlers
   const handleCreateProject = async () => {
@@ -441,11 +422,11 @@ export function VideoFactoryView() {
       <div className="flex items-center justify-between border-b border-zinc-800 bg-zinc-900/40 px-5">
         <div className="flex gap-1">
           {[
+            { id: 'studio', label: '制作框工作台', icon: Sparkles },
             { id: 'batch', label: '批量任务工作台', icon: ListChecks },
             { id: 'matching', label: `文案与智能匹配 (${texts.length})`, icon: Link2 },
             { id: 'audio', label: `音频与配音 (${audios.length})`, icon: Mic },
             { id: 'videos', label: `视频素材 (${videos.length})`, icon: Film },
-            { id: 'cloud', label: '字幕特效云库', icon: CloudDownload },
             { id: 'settings', label: '输出与模板设置', icon: Sparkles },
           ].map((t) => {
             const Icon = t.icon;
@@ -464,17 +445,22 @@ export function VideoFactoryView() {
             );
           })}
         </div>
-        <button
-          type="button"
-          onClick={handleSendJobItemsToCanvas}
-          className="inline-flex items-center gap-1 rounded-lg border border-violet-500/30 bg-violet-500/10 px-2.5 py-1 text-[11px] text-violet-300 hover:bg-violet-500/20"
-        >
-          <LayoutGrid className="h-3 w-3" /> 转为无限画布分支
-        </button>
       </div>
 
       {/* Main Workspace Area */}
       <div className="flex-1 overflow-y-auto p-5">
+        {subTab === 'studio' && activeProject && (
+          <FactoryStudioTab
+            projectId={activeProject.id}
+            texts={texts}
+            audios={audios}
+            videos={videos}
+            onReloadProject={() => loadProjectData(activeProject.id)}
+            onOpenTextImport={() => setTextImportOpen(true)}
+            onTriggerAudioUpload={() => audioFileRef.current?.click()}
+            onTriggerVideoUpload={() => videoFileRef.current?.click()}
+          />
+        )}
         {subTab === 'batch' && (
           <div className="space-y-4">
             {/* Batch Controls */}
@@ -910,132 +896,10 @@ export function VideoFactoryView() {
                   <div className="truncate font-medium text-zinc-100">{v.original_name}</div>
                   <div className="mt-1 flex items-center justify-between text-[11px] text-zinc-500">
                     <span>{v.aspect_ratio || '未知比例'} · {v.fps || 30}fps</span>
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        const res = await api.sendFactoryToCanvas({
-                          newCanvasName: `画布 · ${v.original_name}`,
-                          items: [{ title: v.original_name, videoUrl: v.url }],
-                        });
-                        await useMuseStore.getState().loadCanvases();
-                        openCanvas(res.canvasId);
-                      }}
-                      className="text-violet-400 hover:underline"
-                    >
-                      在画布打开
-                    </button>
                   </div>
                 </div>
               </div>
             ))}
-          </div>
-        )}
-
-        {subTab === 'cloud' && (
-          <div className="space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-zinc-800 bg-zinc-900/60 p-4">
-              <div className="flex flex-wrap items-center gap-2">
-                {[
-                  { id: 'all', label: '全部样式' },
-                  { id: '字幕', label: '动态字幕' },
-                  { id: '覆层', label: '滚动字幕' },
-                  { id: '动画小元素', label: '动画元素' },
-                  { id: '粒子特效', label: '粒子特效' },
-                  { id: '动态边框', label: '动态边框' },
-                  { id: '字幕组合', label: '组合模板' },
-                  { id: 'advent', label: '圣诞专区' },
-                ].map((c) => (
-                  <button
-                    key={c.id}
-                    type="button"
-                    onClick={() => {
-                      setCloudCat(c.id);
-                      loadCloudCatalog(c.id, cloudSort, cloudQuery);
-                    }}
-                    className={`rounded-lg px-2.5 py-1 text-xs ${
-                      cloudCat === c.id ? 'bg-emerald-600 text-white' : 'bg-zinc-800 text-zinc-300 hover:bg-zinc-700'
-                    }`}
-                  >
-                    {c.label}
-                  </button>
-                ))}
-              </div>
-
-              <div className="flex items-center gap-2">
-                <input
-                  value={cloudQuery}
-                  onChange={(e) => setCloudQuery(e.target.value)}
-                  placeholder="搜索编号如 S-026 / 关键词..."
-                  className="rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-1.5 text-xs"
-                />
-                <button
-                  type="button"
-                  onClick={() => loadCloudCatalog(cloudCat, cloudSort, cloudQuery)}
-                  className="inline-flex items-center gap-1 rounded-xl bg-zinc-800 px-3 py-1.5 text-xs hover:bg-zinc-700"
-                >
-                  <Search className="h-3.5 w-3.5" /> 搜索 ({cloudTotal})
-                </button>
-              </div>
-            </div>
-
-            {cloudError && (
-              <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 p-4 text-xs text-rose-300">{cloudError}</div>
-            )}
-
-            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-              {cloudLoading ? (
-                <div className="col-span-full py-12 text-center text-xs text-zinc-400">正在拉取远程字幕特效云库...</div>
-              ) : (
-                cloudItems.map((item) => {
-                  const id = String(item.id);
-                  const style = (item.style as Record<string, unknown>) || {};
-                  const colors = (style.colors as Record<string, string>) || {};
-                  const assets = (item.assets as Record<string, string>) || {};
-                  return (
-                    <div key={id} className="flex flex-col justify-between rounded-2xl border border-zinc-800 bg-zinc-900/60 p-4 text-xs">
-                      <div>
-                        <div className="flex items-center justify-between">
-                          <span className="font-mono font-semibold text-emerald-400">{id}</span>
-                          <span className="rounded bg-zinc-800 px-1.5 py-0.5 text-[10px] text-zinc-400">{String(item.category)}</span>
-                        </div>
-                        <div className="mt-1.5 line-clamp-2 font-medium text-zinc-100">{String(item.name)}</div>
-                        <div
-                          className="mt-3 flex h-16 items-center justify-center rounded-xl border border-zinc-800 bg-zinc-950 px-2 text-center text-xs font-bold"
-                          style={{
-                            color: colors.text || '#FFFFFF',
-                            textShadow: colors.outline ? `0 0 4px ${colors.outline}` : undefined,
-                          }}
-                        >
-                          {assets.poster_url ? (
-                            <img src={assets.poster_url} alt={id} className="h-full w-full object-contain" />
-                          ) : (
-                            String((style.sample_text as string) || 'Sample Subtitle Preview').slice(0, 28)
-                          )}
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          try {
-                            const res = await api.importCloudItem(item);
-                            setSubTemplates(await api.listSubtitleTemplates());
-                            setEffTemplates(await api.listEffectTemplates());
-                            if (res.templateType === 'subtitle') setSelectedSubTpl(res.templateId);
-                            else setSelectedEffTpls((prev) => (prev.includes(res.templateId) ? prev : [...prev, res.templateId]));
-                            showToast(`已缓存并导入 ${id} 到本地资产库`);
-                          } catch (err) {
-                            showToast(err instanceof Error ? err.message : '导入失败');
-                          }
-                        }}
-                        className="mt-3 inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-zinc-800 py-1.5 text-xs font-medium text-zinc-100 hover:bg-emerald-600"
-                      >
-                        <CloudDownload className="h-3.5 w-3.5" /> 缓存并导入本地库
-                      </button>
-                    </div>
-                  );
-                })
-              )}
-            </div>
           </div>
         )}
 
