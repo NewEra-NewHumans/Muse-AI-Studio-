@@ -287,8 +287,9 @@ export function VideoFactoryView() {
 
   return (
     <div className="flex h-full flex-col bg-zinc-950 text-zinc-100">
-      {/* Top Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-800 bg-zinc-900/70 px-5 py-3">
+      {/* Top Toolbar (hidden on studio tab so 制作框工作台 moves up to the top) */}
+      {subTab !== 'studio' && (
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-800 bg-zinc-900/70 px-5 py-3">
         <div className="flex flex-wrap items-center gap-2.5">
           <select
             value={activeProject?.id || ''}
@@ -368,7 +369,8 @@ export function VideoFactoryView() {
             <Download className="h-3.5 w-3.5" /> 批量导出 ZIP
           </button>
         </div>
-      </div>
+        </div>
+      )}
 
       {/* Hidden multi-file inputs */}
       <input
@@ -400,23 +402,25 @@ export function VideoFactoryView() {
         }}
       />
 
-      {/* Stats Row */}
-      <div className="grid grid-cols-4 gap-2.5 border-b border-zinc-800/80 bg-zinc-950 px-5 py-3 sm:grid-cols-7">
-        {[
-          { label: '总任务数', val: stats.total, cls: 'text-zinc-100' },
-          { label: '待处理', val: stats.pending, cls: 'text-zinc-300' },
-          { label: '待审核匹配', val: stats.review, cls: 'text-amber-400' },
-          { label: '配音/处理中', val: stats.processing, cls: 'text-sky-400' },
-          { label: 'FFmpeg合成中', val: stats.composing, cls: 'text-violet-400' },
-          { label: '已完成', val: stats.done, cls: 'text-emerald-400' },
-          { label: '失败任务', val: stats.failed, cls: 'text-rose-400' },
-        ].map((s) => (
-          <div key={s.label} className="rounded-xl border border-zinc-800/90 bg-zinc-900/50 px-3 py-2">
-            <div className={`text-lg font-bold ${s.cls}`}>{s.val}</div>
-            <div className="text-[11px] text-zinc-500">{s.label}</div>
-          </div>
-        ))}
-      </div>
+      {/* Stats Row (shown outside studio tab to maximize workspace height) */}
+      {subTab !== 'studio' && (
+        <div className="grid grid-cols-4 gap-2.5 border-b border-zinc-800/80 bg-zinc-950 px-5 py-3 sm:grid-cols-7">
+          {[
+            { label: '总任务数', val: stats.total, cls: 'text-zinc-100' },
+            { label: '待处理', val: stats.pending, cls: 'text-zinc-300' },
+            { label: '待审核匹配', val: stats.review, cls: 'text-amber-400' },
+            { label: '配音/处理中', val: stats.processing, cls: 'text-sky-400' },
+            { label: 'FFmpeg合成中', val: stats.composing, cls: 'text-violet-400' },
+            { label: '已完成', val: stats.done, cls: 'text-emerald-400' },
+            { label: '失败任务', val: stats.failed, cls: 'text-rose-400' },
+          ].map((s) => (
+            <div key={s.label} className="rounded-xl border border-zinc-800/90 bg-zinc-900/50 px-3 py-2">
+              <div className={`text-lg font-bold ${s.cls}`}>{s.val}</div>
+              <div className="text-[11px] text-zinc-500">{s.label}</div>
+            </div>
+          ))}
+        </div>
+      )}
 
       {/* Sub-navigation tabs */}
       <div className="flex items-center justify-between border-b border-zinc-800 bg-zinc-900/40 px-5">

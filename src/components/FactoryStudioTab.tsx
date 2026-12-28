@@ -550,7 +550,7 @@ export function FactoryStudioTab({
       {/* Main Split */}
       <div className="flex flex-1 gap-4 overflow-hidden">
         {/* Left Preview Column */}
-        <div className="flex w-80 shrink-0 flex-col gap-2.5 overflow-y-auto rounded-2xl border border-zinc-800 bg-zinc-900/60 p-3 text-xs">
+        <div className="flex w-72 xl:w-80 shrink-0 flex-col gap-2.5 overflow-y-auto rounded-2xl border border-zinc-800 bg-zinc-900/60 p-3 text-xs">
           <div className="flex items-center justify-between gap-1">
             <div className="flex flex-wrap gap-1">
               {editions.map((ed) => (
@@ -601,7 +601,7 @@ export function FactoryStudioTab({
             onPointerMove={handlePointerMove}
             onPointerUp={() => setDragMode(null)}
             onPointerLeave={() => setDragMode(null)}
-            className="relative aspect-[9/16] w-full overflow-hidden rounded-2xl border border-zinc-800 bg-zinc-950 select-none"
+            className="relative aspect-[9/16] w-full shrink-0 overflow-hidden rounded-2xl border border-zinc-800 bg-zinc-950 select-none"
           >
             {activeEd.videoUrl ? (
               <video
