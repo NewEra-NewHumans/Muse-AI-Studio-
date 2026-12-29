@@ -2,6 +2,11 @@ name: Build Desktop Apps
 
 on:
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Optional existing release tag to upload assets to (e.g. v1.1.5)'
+        required: false
+        default: ''
   push:
     tags:
       - 'v*'
@@ -17,7 +22,7 @@ jobs:
         include:
           - os: windows-latest
             cmd: npx electron-builder --win --publish never
-          - os: macos-latest
+          - os: macos-13
             cmd: npx electron-builder --mac --publish never
           - os: ubuntu-latest
             cmd: npx electron-builder --linux --publish never
@@ -36,13 +41,17 @@ jobs:
       - run: npm run build
       - run: ${{ matrix.cmd }}
       - name: Upload to GitHub Release
-        if: startsWith(github.ref, 'refs/tags/')
+        if: startsWith(github.ref, 'refs/tags/') || github.event.inputs.release_tag != ''
         shell: bash
         run: |
           shopt -s nullglob
+          TAG="${GITHUB_REF_NAME}"
+          if [ -n "${{ github.event.inputs.release_tag }}" ]; then
+            TAG="${{ github.event.inputs.release_tag }}"
+          fi
           files=(releases/*.exe releases/*.dmg releases/*.zip releases/*.AppImage releases/*.tar.gz releases/*.yml releases/*.blockmap)
           if [ ${#files[@]} -gt 0 ]; then
-            gh release upload "${GITHUB_REF_NAME}" "${files[@]}" --clobber
+            gh release upload "${TAG}" "${files[@]}" --clobber
           fi
       - uses: actions/upload-artifact@v4
         with:
