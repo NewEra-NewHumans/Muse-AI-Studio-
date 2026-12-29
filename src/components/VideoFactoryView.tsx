@@ -97,6 +97,23 @@ export function VideoFactoryView() {
   const [outFps, setOutFps] = useState(30);
   const [outBitrate, setOutBitrate] = useState('4000k');
 
+  // ElevenLabs
+  const [elConnected, setElConnected] = useState(false);
+  const [elMaskedKey, setElMaskedKey] = useState('');
+  const [elKeyInput, setElKeyInput] = useState('');
+  const [elVoices, setElVoices] = useState<Array<{ voice_id: string; public_owner_id?: string; name: string; category?: string; labels?: Record<string, string>; preview_url?: string }>>([]);
+  const [elSharedVoices, setElSharedVoices] = useState<Array<{ voice_id: string; public_owner_id?: string; name: string; category?: string; labels?: Record<string, string>; preview_url?: string }>>([]);
+  const [elVoiceQuery, setElVoiceQuery] = useState('');
+  const [elSearching, setElSearching] = useState(false);
+  const [elSelectedVoice, setElSelectedVoice] = useState('');
+  const [elText, setElText] = useState('');
+  const [elBusy, setElBusy] = useState(false);
+
+  // Videos URL import & batch delete
+  const [videoLinkInput, setVideoLinkInput] = useState('');
+  const [videoLinkLoading, setVideoLinkLoading] = useState(false);
+  const [selectedVideoIds, setSelectedVideoIds] = useState<Set<string>>(new Set());
+
   const textFileRef = useRef<HTMLInputElement>(null);
   const audioFileRef = useRef<HTMLInputElement>(null);
   const videoFileRef = useRef<HTMLInputElement>(null);
@@ -135,6 +152,16 @@ export function VideoFactoryView() {
     api.listEffectTemplates().then(setEffTemplates).catch(() => {});
     api.listSystemVoices().then((r) => setSystemVoices(r.voices || [])).catch(() => {});
     api.listVoiceProfiles().then(setVoiceProfiles).catch(() => {});
+    api.getElevenLabsConfig().then((cfg) => {
+      setElConnected(cfg.connected);
+      setElMaskedKey(cfg.maskedKey);
+      if (cfg.connected) {
+        api.listElevenLabsVoices().then((r) => {
+          setElVoices(r.voices || []);
+          if (r.voices?.[0]) setElSelectedVoice(r.voices[0].voice_id);
+        }).catch(() => {});
+      }
+    }).catch(() => {});
   }, []);
 
   useEffect(() => {
@@ -422,9 +449,9 @@ export function VideoFactoryView() {
         </div>
       )}
 
-      {/* Sub-navigation tabs */}
-      <div className="flex items-center justify-between border-b border-zinc-800 bg-zinc-900/40 px-5">
-        <div className="flex gap-1">
+      {/* Sub-navigation tabs (Compact) */}
+      <div className="flex items-center justify-between gap-2 border-b border-zinc-800 bg-zinc-900/40 px-3">
+        <div className="flex items-center gap-0.5 overflow-x-auto">
           {[
             { id: 'studio', label: '制作框工作台', icon: Sparkles },
             { id: 'batch', label: '批量任务工作台', icon: ListChecks },
@@ -440,19 +467,42 @@ export function VideoFactoryView() {
                 key={t.id}
                 type="button"
                 onClick={() => setSubTab(t.id as FactorySubTab)}
-                className={`flex items-center gap-1.5 border-b-2 px-3.5 py-2.5 text-xs font-medium transition ${
+                className={`flex shrink-0 items-center gap-1 border-b-2 px-2.5 py-1.5 text-[11px] font-medium transition ${
                   active ? 'border-emerald-500 text-emerald-300' : 'border-transparent text-zinc-400 hover:text-zinc-200'
                 }`}
               >
-                <Icon className="h-3.5 w-3.5" /> {t.label}
+                <Icon className="h-3 w-3" /> {t.label}
               </button>
             );
           })}
         </div>
+        {subTab === 'studio' && activeProject && (
+          <div className="hidden items-center gap-1.5 sm:flex shrink-0">
+            <select
+              value={activeProject.id}
+              onChange={(e) => setActiveFactoryProjectId(e.target.value)}
+              className="rounded-lg border border-zinc-700/80 bg-zinc-950 px-2 py-0.5 text-[11px] text-zinc-200"
+            >
+              {projects.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              onClick={() => setNewProjOpen(true)}
+              className="rounded-lg border border-zinc-700 bg-zinc-900 px-2 py-0.5 text-[11px] text-zinc-300 hover:bg-zinc-800"
+              title="新建项目"
+            >
+              + 项目
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Main Workspace Area */}
-      <div className="flex-1 overflow-y-auto p-5">
+      <div className={`flex-1 overflow-y-auto ${subTab === 'studio' ? 'p-2.5' : 'p-5'}`}>
         {subTab === 'studio' && activeProject && (
           <FactoryStudioTab
             projectId={activeProject.id}
@@ -772,8 +822,193 @@ export function VideoFactoryView() {
               </div>
             </div>
 
-            {/* TTS & Voice Cloning */}
+            {/* TTS, ElevenLabs & Voice Cloning */}
             <div className="space-y-5">
+              {/* ElevenLabs Connect & Read Aloud */}
+              <div className="rounded-2xl border border-indigo-500/30 bg-indigo-950/15 p-5">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-semibold text-indigo-200">连接 ElevenLabs (elevenlabs.io) · AI 音色朗读</h3>
+                    <p className="mt-0.5 text-[11px] text-zinc-400">
+                      连接后可直接使用 ElevenLabs 音色朗读任意文案，生成的配音会自动导入视频音频库。
+                    </p>
+                  </div>
+                  {elConnected && (
+                    <span className="rounded-full bg-emerald-500/20 px-2.5 py-0.5 text-[10px] font-medium text-emerald-300">
+                      已连接 ({elMaskedKey})
+                    </span>
+                  )}
+                </div>
+
+                <div className="mt-3 flex gap-2">
+                  <input
+                    type="password"
+                    value={elKeyInput}
+                    onChange={(e) => setElKeyInput(e.target.value)}
+                    placeholder={elConnected ? '已保存 Key（如需更换请重新粘贴 xi-...）' : '粘贴 ElevenLabs API Key (xi-...)'}
+                    className="flex-1 rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-1.5 text-xs text-zinc-100"
+                  />
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      setElBusy(true);
+                      try {
+                        const cfg = await api.saveElevenLabsConfig(elKeyInput);
+                        setElConnected(cfg.connected);
+                        setElMaskedKey(cfg.maskedKey);
+                        setElKeyInput('');
+                        if (cfg.connected) {
+                          const r = await api.listElevenLabsVoices();
+                          setElVoices(r.voices || []);
+                          if (r.voices?.[0]) setElSelectedVoice(r.voices[0].voice_id);
+                          showToast(`已连接 ElevenLabs，加载了 ${(r.voices || []).length} 个音色`);
+                        } else {
+                          setElVoices([]);
+                          showToast('已断开 ElevenLabs');
+                        }
+                      } catch (err) {
+                        showToast(err instanceof Error ? err.message : '连接失败');
+                      } finally {
+                        setElBusy(false);
+                      }
+                    }}
+                    disabled={elBusy}
+                    className="rounded-xl bg-indigo-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-indigo-500 disabled:opacity-50"
+                  >
+                    {elBusy ? '连接中...' : elKeyInput.trim() ? '保存并连接' : elConnected ? '刷新音色' : '连接'}
+                  </button>
+                </div>
+
+                {elConnected && (() => {
+                  const qLower = elVoiceQuery.trim().toLowerCase();
+                  const combined = [
+                    ...elVoices,
+                    ...elSharedVoices.filter((sv) => !elVoices.some((lv) => lv.voice_id === sv.voice_id)),
+                  ];
+                  const filteredVoices = qLower
+                    ? combined.filter((v) =>
+                        `${v.name} ${v.voice_id} ${v.labels?.accent || ''} ${v.labels?.language || ''} ${v.labels?.gender || ''}`
+                          .toLowerCase()
+                          .includes(qLower)
+                      )
+                    : combined;
+                  const activeVoiceObj = combined.find((v) => v.voice_id === elSelectedVoice);
+                  const runSearchShared = async () => {
+                    setElSearching(true);
+                    try {
+                      const r = await api.searchElevenLabsSharedVoices(elVoiceQuery.trim());
+                      setElSharedVoices(r.voices || []);
+                      if (r.voices?.[0]) setElSelectedVoice(r.voices[0].voice_id);
+                      showToast(`从 ElevenLabs 共享音色库搜到 ${(r.voices || []).length} 个音色`);
+                    } catch (err) {
+                      showToast(err instanceof Error ? err.message : '搜索共享音色失败');
+                    } finally {
+                      setElSearching(false);
+                    }
+                  };
+                  return (
+                  <div className="mt-3 space-y-2.5">
+                    {/* Voice Search Bar */}
+                    <div className="flex items-center gap-2">
+                      <input
+                        value={elVoiceQuery}
+                        onChange={(e) => setElVoiceQuery(e.target.value)}
+                        onKeyDown={(e) => e.key === 'Enter' && runSearchShared()}
+                        placeholder="搜索音色（如 filipino / tagalog / warm / female / 名字），不局限于 21 个默认音色..."
+                        className="flex-1 rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-1.5 text-xs text-zinc-100"
+                      />
+                      <button
+                        type="button"
+                        disabled={elSearching}
+                        onClick={runSearchShared}
+                        className="inline-flex items-center gap-1 rounded-xl border border-indigo-500/40 bg-indigo-600/20 px-3 py-1.5 text-xs font-medium text-indigo-200 hover:bg-indigo-600/30 disabled:opacity-40"
+                      >
+                        <Search className="h-3.5 w-3.5" /> {elSearching ? '搜索中...' : '搜全库共享音色'}
+                      </button>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <select
+                        value={elSelectedVoice}
+                        onChange={(e) => setElSelectedVoice(e.target.value)}
+                        className="flex-1 min-w-[200px] rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-1.5 text-xs text-zinc-100"
+                      >
+                        {filteredVoices.map((v) => (
+                          <option key={v.voice_id} value={v.voice_id}>
+                            {v.category === 'shared' ? '[共享库] ' : ''}
+                            {v.name}{' '}
+                            {v.labels?.language || v.labels?.accent
+                              ? `(${[v.labels?.language, v.labels?.accent, v.labels?.gender].filter(Boolean).join(' · ')})`
+                              : v.category
+                                ? `(${v.category})`
+                                : ''}
+                          </option>
+                        ))}
+                      </select>
+                      {activeVoiceObj?.preview_url && (
+                        <audio controls src={activeVoiceObj.preview_url} className="h-8 w-44" title="试听该音色样音" />
+                      )}
+                      {texts.length > 0 && (
+                        <select
+                          value=""
+                          onChange={(e) => {
+                            const found = texts.find((t) => t.id === e.target.value);
+                            if (found) setElText(found.body);
+                          }}
+                          className="rounded-xl border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-300"
+                        >
+                          <option value="">从项目文案填入...</option>
+                          {texts.map((t) => (
+                            <option key={t.id} value={t.id}>
+                              [{t.task_code}] {t.body.slice(0, 24)}
+                            </option>
+                          ))}
+                        </select>
+                      )}
+                    </div>
+                    <textarea
+                      value={elText}
+                      onChange={(e) => setElText(e.target.value)}
+                      placeholder="输入或从上方选择文案，使用 ElevenLabs 音色朗读并导入视频音频库..."
+                      rows={3}
+                      className="w-full rounded-xl border border-zinc-700 bg-zinc-950 p-2.5 text-xs text-zinc-100"
+                    />
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] text-zinc-400">
+                        当前列表：{filteredVoices.length} 个音色（账号默认 {elVoices.length} + 共享库 {elSharedVoices.length}，点「搜全库共享音色」可搜上千音色）
+                      </span>
+                      <button
+                        type="button"
+                        disabled={elBusy || !elText.trim() || !elSelectedVoice}
+                        onClick={async () => {
+                          if (!activeProject) return;
+                          setElBusy(true);
+                          try {
+                            await api.synthesizeElevenLabs({
+                              text: elText,
+                              voiceId: elSelectedVoice,
+                              publicOwnerId: activeVoiceObj?.public_owner_id,
+                              voiceName: activeVoiceObj?.name,
+                              projectId: activeProject.id,
+                            });
+                            await loadProjectData(activeProject.id);
+                            showToast('ElevenLabs 配音已生成并导入音频库！');
+                          } catch (err) {
+                            showToast(err instanceof Error ? err.message : 'ElevenLabs 配音失败');
+                          } finally {
+                            setElBusy(false);
+                          }
+                        }}
+                        className="rounded-xl bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-40"
+                      >
+                        {elBusy ? '合成中...' : '生成朗读并导入视频音频'}
+                      </button>
+                    </div>
+                  </div>
+                  );
+                })()}
+              </div>
+
               <div className="rounded-2xl border border-zinc-800 bg-zinc-900/50 p-5">
                 <h3 className="text-sm font-semibold">AI 配音试听（本地免费 Windows SAPI / 可配置接口）</h3>
                 <p className="mt-1 text-[11px] text-zinc-400">检测到本机可用系统音色：{systemVoices.length} 个</p>
@@ -883,27 +1118,113 @@ export function VideoFactoryView() {
         )}
 
         {subTab === 'videos' && (
-          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-            {videos.map((v) => (
-              <div key={v.id} className="overflow-hidden rounded-2xl border border-zinc-800 bg-zinc-900/60">
-                <div className="relative h-40 bg-zinc-950">
-                  {v.thumbnail_url ? (
-                    <img src={v.thumbnail_url} alt={v.original_name} className="h-full w-full object-cover" />
-                  ) : (
-                    <video src={v.url} className="h-full w-full object-cover" muted />
-                  )}
-                  <span className="absolute bottom-2 right-2 rounded bg-black/70 px-1.5 py-0.5 text-[10px] text-zinc-200">
-                    {v.duration.toFixed(1)}s · {v.width}x{v.height}
-                  </span>
-                </div>
-                <div className="p-3 text-xs">
-                  <div className="truncate font-medium text-zinc-100">{v.original_name}</div>
+          <div className="space-y-4">
+            {/* Link Import + Batch Delete Bar */}
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-zinc-800 bg-zinc-900/60 p-3.5">
+              <div className="flex flex-1 min-w-[260px] items-center gap-2">
+                <input
+                  value={videoLinkInput}
+                  onChange={(e) => setVideoLinkInput(e.target.value)}
+                  placeholder="粘贴 Google Drive 网盘链接 / Pexels 免费素材链接 / 直达 MP4 链接，无需手动下载上传..."
+                  className="flex-1 rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-1.5 text-xs text-zinc-100"
+                />
+                <button
+                  type="button"
+                  disabled={videoLinkLoading || !videoLinkInput.trim()}
+                  onClick={async () => {
+                    if (!activeProject || !videoLinkInput.trim()) return;
+                    setVideoLinkLoading(true);
+                    try {
+                      await api.importFactoryVideoUrl(activeProject.id, videoLinkInput.trim());
+                      setVideoLinkInput('');
+                      await loadProjectData(activeProject.id);
+                      showToast('已从链接直接导入视频，可直接在预览与导出中使用！');
+                    } catch (err) {
+                      showToast(err instanceof Error ? err.message : '链接导入失败');
+                    } finally {
+                      setVideoLinkLoading(false);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1 rounded-xl bg-violet-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-violet-500 disabled:opacity-40"
+                >
+                  <CloudDownload className="h-3.5 w-3.5" /> {videoLinkLoading ? '解析拉取中...' : '链接直接导入'}
+                </button>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => videoFileRef.current?.click()}
+                  className="inline-flex items-center gap-1 rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs hover:bg-zinc-800"
+                >
+                  <Upload className="h-3.5 w-3.5" /> 上传本地视频
+                </button>
+                {selectedVideoIds.size > 0 && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await api.batchDeleteFactoryVideos([...selectedVideoIds]);
+                      setSelectedVideoIds(new Set());
+                      if (activeProject) await loadProjectData(activeProject.id);
+                      showToast('已批量删除选中视频');
+                    }}
+                    className="inline-flex items-center gap-1 rounded-xl bg-rose-600/20 border border-rose-500/40 px-3 py-1.5 text-xs text-rose-300 hover:bg-rose-600/30"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" /> 批量删除 ({selectedVideoIds.size})
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+              {videos.map((v) => {
+                const checked = selectedVideoIds.has(v.id);
+                return (
+                  <div key={v.id} className={`overflow-hidden rounded-2xl border ${checked ? 'border-rose-500/70' : 'border-zinc-800'} bg-zinc-900/60`}>
+                    <div className="relative h-40 bg-zinc-950">
+                      {v.thumbnail_url ? (
+                        <img src={v.thumbnail_url} alt={v.original_name} className="h-full w-full object-cover" />
+                      ) : (
+                        <video src={v.url} className="h-full w-full object-cover" muted />
+                      )}
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() => {
+                          setSelectedVideoIds((prev) => {
+                            const next = new Set(prev);
+                            if (next.has(v.id)) next.delete(v.id);
+                            else next.add(v.id);
+                            return next;
+                          });
+                        }}
+                        className="absolute top-2 left-2 h-4 w-4 accent-rose-500 cursor-pointer"
+                      />
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await api.deleteFactoryVideo(v.id);
+                          if (activeProject) await loadProjectData(activeProject.id);
+                          showToast('已删除视频');
+                        }}
+                        className="absolute top-2 right-2 rounded-lg bg-black/70 p-1 text-zinc-300 hover:bg-rose-600 hover:text-white"
+                        title="删除视频"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                      <span className="absolute bottom-2 right-2 rounded bg-black/70 px-1.5 py-0.5 text-[10px] text-zinc-200">
+                        {v.duration.toFixed(1)}s · {v.width}x{v.height}
+                      </span>
+                    </div>
+                    <div className="p-3 text-xs">
+                      <div className="truncate font-medium text-zinc-100">{v.original_name}</div>
                   <div className="mt-1 flex items-center justify-between text-[11px] text-zinc-500">
                     <span>{v.aspect_ratio || '未知比例'} · {v.fps || 30}fps</span>
                   </div>
                 </div>
               </div>
-            ))}
+              );
+            })}
+            </div>
           </div>
         )}
 

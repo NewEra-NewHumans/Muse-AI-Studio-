@@ -473,6 +473,13 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
   fs.writeFileSync(outPath, header + lines.join('\n') + '\n', 'utf8');
 }
 
+export interface OverlayMotionConfig {
+  kind: 'none' | 'from-left' | 'from-right' | 'from-top' | 'from-bottom' | 'fade' | 'zoom' | 'drop-bounce' | 'path';
+  durationSec?: number;
+  delaySec?: number;
+  points?: Array<{ dx: number; dy: number }>;
+}
+
 export interface FactoryEffectOverlay {
   filePath: string;
   opacity?: number; // 0..1
@@ -481,6 +488,47 @@ export interface FactoryEffectOverlay {
   scale?: number; // 1 = full frame fit
   startTime?: number;
   endTime?: number;
+  motion?: OverlayMotionConfig;
+}
+
+export interface VideoAdjustConfig {
+  temperature?: number;
+  tint?: number;
+  brightness?: number;
+  contrast?: number;
+  highlights?: number;
+  shadows?: number;
+  whites?: number;
+  blacks?: number;
+  vibrance?: number;
+  saturation?: number;
+}
+
+export interface WatermarkConfig {
+  text: string;
+  position?: 'top-left' | 'top-center' | 'top-right' | 'center' | 'bottom-left' | 'bottom-center' | 'bottom-right';
+  opacity?: number; // 0..1
+  opacityPct?: number;
+  fontSize?: number;
+  scalePct?: number;
+  color?: string;
+  strokeEnabled?: boolean;
+  strokeColor?: string;
+  strokeWidth?: number;
+  xPct?: number;
+  yPct?: number;
+}
+
+export interface VideoLayoutConfig {
+  x?: number; // 0..100 center %
+  y?: number; // 0..100 center %
+  wPct?: number; // 20..250 %
+  hPct?: number; // 20..250 %
+}
+
+export interface VideoCropConfig {
+  xPct?: number; // 0..100 horizontal crop center
+  zoom?: number; // 1..2.5
 }
 
 export interface FactoryComposeOptions {
@@ -494,6 +542,11 @@ export interface FactoryComposeOptions {
   subtitleStyle?: SubtitleStyleConfig;
   overlays?: FactoryEffectOverlay[];
   watermarkText?: string;
+  watermark?: WatermarkConfig;
+  videoAdjust?: VideoAdjustConfig;
+  videoLayout?: VideoLayoutConfig;
+  videoCrop?: VideoCropConfig;
+  transparentWebm?: boolean;
   resolution?: '720p' | '1080p' | 'custom';
   aspectRatio?: '9:16' | '16:9' | '1:1';
   customWidth?: number;
@@ -533,8 +586,10 @@ export async function composeFactoryVideo(opts: FactoryComposeOptions): Promise<
   const args: string[] = ['-y'];
   let inputIdx = 0;
 
-  // Input 0: base video or looped image
-  if (opts.videoPath) {
+  // Input 0: base video, looped image, or transparent canvas for WebM
+  if (opts.transparentWebm) {
+    args.push('-f', 'lavfi', '-i', `color=c=black@0.0:s=${w}x${h}:r=${fps}:d=${targetDuration},format=yuva420p`);
+  } else if (opts.videoPath) {
     // Loop video if shorter than audio
     args.push('-stream_loop', '-1', '-i', opts.videoPath);
   } else if (opts.imagePath) {
@@ -575,8 +630,55 @@ export async function composeFactoryVideo(opts: FactoryComposeOptions): Promise<
 
   // Build filter_complex
   const filters: string[] = [];
-  let vLabel = `[${baseVideoIdx}:v]`;
-  filters.push(`${vLabel}scale=${w}:${h}:force_original_aspect_ratio=increase,crop=${w}:${h},setsar=1,fps=${fps},format=rgba[vbase]`);
+  const vLabel = `[${baseVideoIdx}:v]`;
+  if (opts.transparentWebm) {
+    filters.push(`${vLabel}format=yuva420p[vbase]`);
+  } else {
+    const adjParts: string[] = [];
+    const va = opts.videoAdjust;
+    if (va) {
+      const br = Math.max(-0.5, Math.min(0.5, ((va.brightness || 0) * 0.25 + (va.shadows || 0) * 0.08 + (va.blacks || 0) * 0.06) / 100));
+      const ct = Math.max(0.2, Math.min(2.5, 1 + ((va.contrast || 0) * 0.65) / 100));
+      const sat = Math.max(0, Math.min(2.8, 1 + ((va.saturation || 0) * 0.8 + (va.vibrance || 0) * 0.45) / 100));
+      const gamma = Math.max(0.4, Math.min(2.2, 1 + ((va.highlights || 0) * 0.2 + (va.whites || 0) * 0.15) / 100));
+      if (Math.abs(br) > 0.005 || Math.abs(ct - 1) > 0.01 || Math.abs(sat - 1) > 0.01 || Math.abs(gamma - 1) > 0.01) {
+        adjParts.push(`eq=brightness=${br.toFixed(3)}:contrast=${ct.toFixed(3)}:saturation=${sat.toFixed(3)}:gamma=${gamma.toFixed(3)}`);
+      }
+      const temp = (va.temperature || 0) / 100;
+      const tint = (va.tint || 0) / 100;
+      if (Math.abs(temp) > 0.01 || Math.abs(tint) > 0.01) {
+        const rs = Math.max(-0.5, Math.min(0.5, temp * 0.22 + tint * 0.06));
+        const gs = Math.max(-0.5, Math.min(0.5, -tint * 0.18));
+        const bs = Math.max(-0.5, Math.min(0.5, -temp * 0.22 + tint * 0.06));
+        adjParts.push(`colorbalance=rs=${rs.toFixed(3)}:gs=${gs.toFixed(3)}:bs=${bs.toFixed(3)}`);
+      }
+    }
+    const adjChain = adjParts.length ? `,${adjParts.join(',')}` : '';
+    const vc = opts.videoCrop;
+    const vl = opts.videoLayout;
+    const cropFilter =
+      vc && (vc.xPct !== undefined || vc.zoom !== undefined)
+        ? (() => {
+            const z = Math.max(1, Math.min(2.5, vc.zoom ?? 1));
+            const xp = Math.max(0, Math.min(100, vc.xPct ?? 50)) / 100;
+            const cw = `min(iw\\,ih*${(w / h / z).toFixed(4)})`;
+            const ch = `ih/${z.toFixed(4)}`;
+            return `crop=${cw}:${ch}:(iw-${cw})*${xp.toFixed(4)}:(ih-${ch})/2,scale=${w}:${h},setsar=1,fps=${fps}`;
+          })()
+        : `scale=${w}:${h}:force_original_aspect_ratio=increase,crop=${w}:${h},setsar=1,fps=${fps}`;
+
+    if (vl && (vl.wPct !== 100 || vl.hPct !== 100 || vl.x !== 50 || vl.y !== 50)) {
+      const vw = Math.max(64, Math.round(w * ((vl.wPct ?? 100) / 100)));
+      const vh = Math.max(64, Math.round(h * ((vl.hPct ?? 100) / 100)));
+      const vx = Math.round(((vl.x ?? 50) / 100) * w - vw / 2);
+      const vy = Math.round(((vl.y ?? 50) / 100) * h - vh / 2);
+      filters.push(`color=c=black:s=${w}x${h}:r=${fps}[vbg]`);
+      filters.push(`${vLabel}${cropFilter}${adjChain},scale=${vw}:${vh},format=rgba[vscaled]`);
+      filters.push(`[vbg][vscaled]overlay=x=${vx}:y=${vy}:shortest=1,format=rgba[vbase]`);
+    } else {
+      filters.push(`${vLabel}${cropFilter}${adjChain},format=rgba[vbase]`);
+    }
+  }
   let curV = '[vbase]';
 
   for (let i = 0; i < overlayInputs.length; i++) {
@@ -587,23 +689,57 @@ export async function composeFactoryVideo(opts: FactoryComposeOptions): Promise<
     const ovTag = `[ov${i}]`;
     const nextV = `[vov${i}]`;
     filters.push(`[${idx}:v]scale=${ovW}:${ovH}:force_original_aspect_ratio=decrease,format=rgba,colorchannelmixer=aa=${alpha}${ovTag}`);
-    const xExpr =
+    const baseX =
       overlay.x !== undefined
         ? overlay.x > 0 && overlay.x < 1
           ? `W*${overlay.x.toFixed(4)}-w/2`
           : String(overlay.x)
         : '(W-w)/2';
-    const yExpr =
+    const baseY =
       overlay.y !== undefined
         ? overlay.y > 0 && overlay.y < 1
           ? `H*${overlay.y.toFixed(4)}-h/2`
           : String(overlay.y)
         : '(H-h)/2';
-    const enableClause =
+
+    let xExpr = baseX;
+    let yExpr = baseY;
+    let enableClause =
       overlay.startTime !== undefined && overlay.endTime !== undefined
         ? `:enable='between(t,${overlay.startTime},${overlay.endTime})'`
         : '';
-    filters.push(`${curV}${ovTag}overlay=${xExpr}:${yExpr}:shortest=1${enableClause}${nextV}`);
+
+    const m = overlay.motion;
+    if (m && m.kind !== 'none') {
+      const dur = Math.max(0.2, Math.min(5, m.durationSec ?? 0.8));
+      const delay = Math.max(0, Math.min(30, m.delaySec ?? 0));
+      const pExpr = `min(1,max(0,(t-${delay.toFixed(2)})/${dur.toFixed(2)}))`;
+      const easeOut = `(1-pow(1-${pExpr},3))`;
+      if (delay > 0 && !enableClause) {
+        enableClause = `:enable='gte(t,${delay.toFixed(2)})'`;
+      }
+      if (m.kind === 'from-left') {
+        xExpr = `(${baseX})+(-W)*(1-${easeOut})`;
+      } else if (m.kind === 'from-right') {
+        xExpr = `(${baseX})+(W)*(1-${easeOut})`;
+      } else if (m.kind === 'from-top') {
+        yExpr = `(${baseY})+(-H)*(1-${easeOut})`;
+      } else if (m.kind === 'from-bottom' || m.kind === 'drop-bounce') {
+        const dir = m.kind === 'drop-bounce' ? '-H' : 'H';
+        yExpr = `(${baseY})+(${dir})*(1-${easeOut})`;
+      } else if (m.kind === 'path' && m.points && m.points.length >= 2) {
+        const startPt = m.points[0];
+        const midPt = m.points[Math.floor(m.points.length / 2)];
+        const dx0 = ((startPt.dx || 0) / 100) * w;
+        const dy0 = ((startPt.dy || 0) / 100) * h;
+        const dxM = ((midPt.dx || 0) / 100) * w;
+        const dyM = ((midPt.dy || 0) / 100) * h;
+        xExpr = `(${baseX})+if(lt(${pExpr},0.5),(${dx0.toFixed(1)})*(1-${pExpr}*2)+(${dxM.toFixed(1)})*(${pExpr}*2),(${dxM.toFixed(1)})*(1-(${pExpr}-0.5)*2))`;
+        yExpr = `(${baseY})+if(lt(${pExpr},0.5),(${dy0.toFixed(1)})*(1-${pExpr}*2)+(${dyM.toFixed(1)})*(${pExpr}*2),(${dyM.toFixed(1)})*(1-(${pExpr}-0.5)*2))`;
+      }
+    }
+
+    filters.push(`${curV}${ovTag}overlay=x='${xExpr}':y='${yExpr}':shortest=1${enableClause}${nextV}`);
     curV = nextV;
   }
 
@@ -618,56 +754,106 @@ export async function composeFactoryVideo(opts: FactoryComposeOptions): Promise<
     curV = nextV;
   }
 
-  if (opts.watermarkText) {
-    const safeWm = opts.watermarkText.replace(/[:'\\;=\[\],%]/g, '').slice(0, 64);
+  const wmText = opts.watermark?.text || opts.watermarkText || '';
+  if (wmText.trim()) {
+    const safeWm = wmText.trim().replace(/[:'\\;=\[\],%]/g, '').slice(0, 64);
     if (safeWm) {
       const nextV = '[vwm]';
-      filters.push(`${curV}drawtext=text='${safeWm}':x=w-tw-28:y=28:fontsize=${Math.round(w * 0.028)}:fontcolor=white@0.65${nextV}`);
+      const wm = opts.watermark;
+      const op = Math.max(0.1, Math.min(1, wm?.opacityPct !== undefined ? wm.opacityPct / 100 : (wm?.opacity ?? 0.65)));
+      const fSize = Math.round(
+        wm?.scalePct !== undefined
+          ? (w * 0.032) * (wm.scalePct / 100)
+          : wm?.fontSize
+            ? wm.fontSize * (w / 360)
+            : w * 0.028
+      );
+      const wmColor = (wm?.color || 'white').replace(/[^#a-zA-Z0-9]/g, '');
+      const borderClause =
+        wm?.strokeEnabled && (wm.strokeWidth ?? 0) > 0
+          ? `:borderw=${Math.round((wm.strokeWidth ?? 2) * (w / 360))}:bordercolor=${(wm.strokeColor || '#000000').replace(/[^#a-zA-Z0-9]/g, '')}`
+          : '';
+      let xExpr = 'w-tw-28';
+      let yExpr = '28';
+      if (wm?.xPct !== undefined && wm?.yPct !== undefined) {
+        xExpr = `W*${(wm.xPct / 100).toFixed(3)}-tw/2`;
+        yExpr = `H*${(wm.yPct / 100).toFixed(3)}-th/2`;
+      } else {
+        const pos = wm?.position || 'top-right';
+        const posMap: Record<string, { x: string; y: string }> = {
+          'top-left': { x: '28', y: '28' },
+          'top-center': { x: '(w-tw)/2', y: '28' },
+          'top-right': { x: 'w-tw-28', y: '28' },
+          center: { x: '(w-tw)/2', y: '(h-th)/2' },
+          'bottom-left': { x: '28', y: 'h-th-36' },
+          'bottom-center': { x: '(w-tw)/2', y: 'h-th-36' },
+          'bottom-right': { x: 'w-tw-28', y: 'h-th-36' },
+        };
+        const xy = posMap[pos] || posMap['top-right'];
+        xExpr = xy.x;
+        yExpr = xy.y;
+      }
+      filters.push(`${curV}drawtext=text='${safeWm}':x=${xExpr}:y=${yExpr}:fontsize=${fSize}:fontcolor=${wmColor}@${op.toFixed(2)}${borderClause}${nextV}`);
       curV = nextV;
     }
   }
 
-  filters.push(`${curV}format=yuv420p[vout]`);
+  filters.push(`${curV}format=${opts.transparentWebm ? 'yuva420p' : 'yuv420p'}[vout]`);
 
   // Audio mixing
   let audioMap = '';
-  if (voiceIdx !== null && bgmIdx !== null) {
-    const vVol = opts.voiceVolume ?? 1.0;
-    const bVol = opts.bgmVolume ?? 0.2;
-    filters.push(`[${voiceIdx}:a]volume=${vVol}[va]`);
-    filters.push(`[${bgmIdx}:a]volume=${bVol}[ba]`);
-    filters.push(`[va][ba]amix=inputs=2:duration=first:dropout_transition=2[aout]`);
-    audioMap = '[aout]';
-  } else if (voiceIdx !== null) {
-    const vVol = opts.voiceVolume ?? 1.0;
-    filters.push(`[${voiceIdx}:a]volume=${vVol}[aout]`);
-    audioMap = '[aout]';
-  } else if (bgmIdx !== null) {
-    const bVol = opts.bgmVolume ?? 0.35;
-    filters.push(`[${bgmIdx}:a]volume=${bVol}[aout]`);
-    audioMap = '[aout]';
-  } else if (videoProbe?.hasAudio) {
-    audioMap = `${baseVideoIdx}:a`;
+  if (!opts.transparentWebm) {
+    if (voiceIdx !== null && bgmIdx !== null) {
+      const vVol = opts.voiceVolume ?? 1.0;
+      const bVol = opts.bgmVolume ?? 0.2;
+      filters.push(`[${voiceIdx}:a]volume=${vVol}[va]`);
+      filters.push(`[${bgmIdx}:a]volume=${bVol}[ba]`);
+      filters.push(`[va][ba]amix=inputs=2:duration=first:dropout_transition=2[aout]`);
+      audioMap = '[aout]';
+    } else if (voiceIdx !== null) {
+      const vVol = opts.voiceVolume ?? 1.0;
+      filters.push(`[${voiceIdx}:a]volume=${vVol}[aout]`);
+      audioMap = '[aout]';
+    } else if (bgmIdx !== null) {
+      const bVol = opts.bgmVolume ?? 0.35;
+      filters.push(`[${bgmIdx}:a]volume=${bVol}[aout]`);
+      audioMap = '[aout]';
+    } else if (videoProbe?.hasAudio) {
+      audioMap = `${baseVideoIdx}:a`;
+    }
   }
 
   args.push('-filter_complex', filters.join(';'));
   args.push('-map', '[vout]');
-  if (audioMap) {
-    args.push('-map', audioMap);
-  } else {
-    args.push('-f', 'lavfi', '-i', 'anullsrc=channel_layout=stereo:sample_rate=44100', '-map', `${inputIdx}:a`);
-  }
 
-  args.push(
-    '-t', String(targetDuration),
-    '-c:v', 'libx264',
-    '-preset', 'veryfast',
-    '-b:v', bitrate,
-    '-c:a', 'aac',
-    '-b:a', '192k',
-    '-movflags', '+faststart',
-    opts.outputPath
-  );
+  if (opts.transparentWebm) {
+    args.push(
+      '-an',
+      '-t', String(targetDuration),
+      '-c:v', 'libvpx-vp9',
+      '-pix_fmt', 'yuva420p',
+      '-auto-alt-ref', '0',
+      '-b:v', '2M',
+      opts.outputPath
+    );
+  } else {
+    if (audioMap) {
+      args.push('-map', audioMap);
+    } else {
+      args.push('-f', 'lavfi', '-i', 'anullsrc=channel_layout=stereo:sample_rate=44100', '-map', `${inputIdx}:a`);
+    }
+
+    args.push(
+      '-t', String(targetDuration),
+      '-c:v', 'libx264',
+      '-preset', 'veryfast',
+      '-b:v', bitrate,
+      '-c:a', 'aac',
+      '-b:a', '192k',
+      '-movflags', '+faststart',
+      opts.outputPath
+    );
+  }
 
   try {
     await execFileAsync(FFMPEG_BIN, args, { timeout: 180000, maxBuffer: 20 * 1024 * 1024 });

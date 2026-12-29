@@ -8,17 +8,68 @@ const HEADERS = {
   'Cache-Control': 'no-cache',
 };
 
+export interface CloudLibraryEntry {
+  url: string;
+  label: string;
+  enabled?: boolean;
+  total: number;
+  categoryCounts: Record<string, number>;
+}
+
 export interface SubtitleCloudConfig {
   url: string;
+  urls?: string[];
+  libraries?: CloudLibraryEntry[];
   connected: boolean;
   categoryCounts?: Record<string, number>;
   total?: number;
   lastConnectedAt?: string;
 }
 
+function deriveLibraryLabel(baseUrl: string): string {
+  const h = new URL(baseUrl).hostname.toLowerCase();
+  if (h.startsWith('tl-')) return '菲律宾库';
+  if (h.startsWith('vn-')) return '越南库';
+  if (h.startsWith('mm')) return '缅甸库';
+  return h.split('.')[0].slice(0, 12);
+}
+
+function normalizeCategoryKey(k: string): string {
+  if (k === '自动包装字幕' || k === '字幕组合' || k === '动态字幕') return '字幕';
+  if (k === '滚动字幕') return '覆层';
+  if (k === '动画元素') return '动画小元素';
+  return k;
+}
+
+function normalizeCategoryCounts(raw: Record<string, number> | undefined): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const [k, v] of Object.entries(raw || {})) {
+    const nk = normalizeCategoryKey(k);
+    out[nk] = (out[nk] || 0) + (Number(v) || 0);
+  }
+  return out;
+}
+
+function mergeLibraryCounts(libs: CloudLibraryEntry[]): { total: number; categoryCounts: Record<string, number> } {
+  let total = 0;
+  const categoryCounts: Record<string, number> = {};
+  for (const lib of libs) {
+    if (lib.enabled === false) continue;
+    total += lib.total || 0;
+    for (const [k, v] of Object.entries(lib.categoryCounts || {})) {
+      const nk = normalizeCategoryKey(k);
+      categoryCounts[nk] = (categoryCounts[nk] || 0) + (Number(v) || 0);
+    }
+  }
+  return { total, categoryCounts };
+}
+
 export function normalizeCloudBaseUrl(rawUrl: string): string {
-  const trimmed = rawUrl.trim();
+  let trimmed = rawUrl.trim();
   if (!trimmed) throw new Error('请输入资源库链接');
+  if (!/^https?:\/\//i.test(trimmed)) {
+    trimmed = `https://${trimmed}`;
+  }
   let parsed: URL;
   try {
     parsed = new URL(trimmed);
@@ -36,10 +87,31 @@ export function normalizeCloudBaseUrl(rawUrl: string): string {
 }
 
 export function getSavedCloudConfig(): SubtitleCloudConfig {
-  return getSetting<SubtitleCloudConfig>('subtitle_cloud_config', {
+  const cfg = getSetting<SubtitleCloudConfig>('subtitle_cloud_config', {
     url: '',
+    urls: [],
+    libraries: [],
     connected: false,
   });
+  if (cfg.connected && cfg.url && (!cfg.urls || cfg.urls.length === 0)) {
+    cfg.urls = [cfg.url];
+    cfg.libraries = [
+      {
+        url: cfg.url,
+        label: deriveLibraryLabel(cfg.url),
+        enabled: true,
+        total: cfg.total || 0,
+        categoryCounts: cfg.categoryCounts || {},
+      },
+    ];
+  } else if (cfg.libraries) {
+    cfg.libraries = cfg.libraries.map((l) => ({
+      ...l,
+      label: !l.label || l.label === '资源库' ? deriveLibraryLabel(l.url) : l.label,
+      enabled: l.enabled !== false,
+    }));
+  }
+  return cfg;
 }
 
 function requireCloudBaseUrl(): string {
@@ -50,31 +122,154 @@ function requireCloudBaseUrl(): string {
   return cfg.url;
 }
 
-export async function connectSubtitleCloud(rawUrl: string): Promise<SubtitleCloudConfig> {
-  const baseUrl = normalizeCloudBaseUrl(rawUrl);
-  const testUrl = `${baseUrl}/api/v1/items?limit=1`;
-  let resp: Response;
-  try {
-    resp = await fetch(testUrl, { headers: HEADERS, signal: AbortSignal.timeout(15000) });
-  } catch (err) {
-    throw new Error(`网络请求失败：${err instanceof Error ? err.message : '无法连接到该资源库'}`);
+function requireCloudBaseUrls(): string[] {
+  const cfg = getSavedCloudConfig();
+  if (!cfg.connected) {
+    throw new Error('尚未连接资源库，请先粘贴资源库链接并点击「连接」');
   }
-  if (!resp.ok) {
-    throw new Error(`资源库返回错误 HTTP ${resp.status}`);
+  if (cfg.libraries && cfg.libraries.length > 0) {
+    return cfg.libraries.filter((l) => l.enabled !== false).map((l) => l.url).filter(Boolean);
   }
-  const data = (await resp.json().catch(() => null)) as {
-    ok?: boolean;
-    total?: number;
-    category_counts?: Record<string, number>;
-  } | null;
-  if (!data || !data.ok) {
-    throw new Error('该链接返回的数据格式不符合资源库协议 (/api/v1/items)');
+  return (cfg.urls && cfg.urls.length > 0 ? cfg.urls : cfg.url ? [cfg.url] : []).filter(Boolean);
+}
+
+function extractAllCloudUrls(rawInput: string): string[] {
+  const matches = rawInput.match(/https?:\/\/(?:(?!https?:\/\/)[^\s,，;；、'"<>])+/gi);
+  if (matches && matches.length > 0) {
+    return [...new Set(matches.map((u) => normalizeCloudBaseUrl(u)))];
   }
+  const parts = rawInput
+    .split(/[\s,，;；、\n\r]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  return [...new Set(parts.map((p) => normalizeCloudBaseUrl(p)))];
+}
+
+export async function connectSubtitleCloud(rawUrl: string, append = false): Promise<SubtitleCloudConfig> {
+  const baseUrls = extractAllCloudUrls(rawUrl);
+  if (baseUrls.length === 0) throw new Error('请输入资源库链接');
+
+  const newEntries: CloudLibraryEntry[] = [];
+  for (const baseUrl of baseUrls) {
+    const testUrl = `${baseUrl}/api/v1/items?limit=1`;
+    let resp: Response;
+    try {
+      resp = await fetch(testUrl, { headers: HEADERS, signal: AbortSignal.timeout(15000) });
+    } catch (err) {
+      throw new Error(`网络请求失败 (${baseUrl})：${err instanceof Error ? err.message : '无法连接到该资源库'}`);
+    }
+    if (!resp.ok) {
+      throw new Error(`资源库返回错误 HTTP ${resp.status} (${baseUrl})`);
+    }
+    const data = (await resp.json().catch(() => null)) as {
+      ok?: boolean;
+      total?: number;
+      category_counts?: Record<string, number>;
+    } | null;
+    if (!data || !data.ok) {
+      throw new Error(`该链接返回的数据格式不符合资源库协议 (/api/v1/items): ${baseUrl}`);
+    }
+    newEntries.push({
+      url: baseUrl,
+      label: deriveLibraryLabel(baseUrl),
+      enabled: true,
+      total: data.total || 0,
+      categoryCounts: data.category_counts || {},
+    });
+  }
+
+  const prev = getSavedCloudConfig();
+  const prevLibs = append && prev.connected ? (prev.libraries || []) : [];
+  const addedSet = new Set(newEntries.map((e) => e.url));
+  const libs = [...prevLibs.filter((l) => !addedSet.has(l.url)), ...newEntries];
+  const merged = mergeLibraryCounts(libs);
+
   const nextCfg: SubtitleCloudConfig = {
-    url: baseUrl,
+    url: libs[0].url,
+    urls: libs.map((l) => l.url),
+    libraries: libs,
     connected: true,
-    categoryCounts: data.category_counts || {},
-    total: data.total || 0,
+    categoryCounts: merged.categoryCounts,
+    total: merged.total,
+    lastConnectedAt: new Date().toISOString(),
+  };
+  setSetting('subtitle_cloud_config', nextCfg);
+  return nextCfg;
+}
+
+export function toggleSubtitleCloudUrl(rawUrl: string, enabled: boolean): SubtitleCloudConfig {
+  const prev = getSavedCloudConfig();
+  const libs = (prev.libraries || []).map((l) => (l.url === rawUrl ? { ...l, enabled } : l));
+  const merged = mergeLibraryCounts(libs);
+  const nextCfg: SubtitleCloudConfig = {
+    ...prev,
+    libraries: libs,
+    categoryCounts: merged.categoryCounts,
+    total: merged.total,
+    lastConnectedAt: new Date().toISOString(),
+  };
+  setSetting('subtitle_cloud_config', nextCfg);
+  return nextCfg;
+}
+
+export async function syncAllSubtitleClouds(): Promise<SubtitleCloudConfig> {
+  const prev = getSavedCloudConfig();
+  const libs = prev.libraries || [];
+  if (!prev.connected || libs.length === 0) return prev;
+  const refreshed = await Promise.all(
+    libs.map(async (lib) => {
+      try {
+        const resp = await fetch(`${lib.url}/api/v1/items?limit=1`, {
+          headers: HEADERS,
+          signal: AbortSignal.timeout(10000),
+        });
+        if (!resp.ok) return lib;
+        const data = (await resp.json()) as { ok?: boolean; total?: number; category_counts?: Record<string, number> };
+        if (!data?.ok) return lib;
+        return {
+          ...lib,
+          total: data.total ?? lib.total,
+          categoryCounts: data.category_counts || lib.categoryCounts,
+        };
+      } catch {
+        return lib;
+      }
+    })
+  );
+  const merged = mergeLibraryCounts(refreshed);
+  const nextCfg: SubtitleCloudConfig = {
+    ...prev,
+    libraries: refreshed,
+    categoryCounts: merged.categoryCounts,
+    total: merged.total,
+    lastConnectedAt: new Date().toISOString(),
+  };
+  setSetting('subtitle_cloud_config', nextCfg);
+  return nextCfg;
+}
+
+export function removeSubtitleCloudUrl(rawUrl: string): SubtitleCloudConfig {
+  const prev = getSavedCloudConfig();
+  let normTarget = rawUrl.trim();
+  try {
+    normTarget = normalizeCloudBaseUrl(normTarget);
+  } catch {
+    // keep rawUrl
+  }
+  const libs = (prev.libraries || []).filter((l) => l.url !== rawUrl && l.url !== normTarget);
+  if (libs.length === 0) {
+    const empty: SubtitleCloudConfig = { url: '', urls: [], libraries: [], connected: false };
+    setSetting('subtitle_cloud_config', empty);
+    return empty;
+  }
+  const merged = mergeLibraryCounts(libs);
+  const nextCfg: SubtitleCloudConfig = {
+    url: libs[0].url,
+    urls: libs.map((l) => l.url),
+    libraries: libs,
+    connected: true,
+    categoryCounts: merged.categoryCounts,
+    total: merged.total,
     lastConnectedAt: new Date().toISOString(),
   };
   setSetting('subtitle_cloud_config', nextCfg);
@@ -82,7 +277,7 @@ export async function connectSubtitleCloud(rawUrl: string): Promise<SubtitleClou
 }
 
 export function disconnectSubtitleCloud() {
-  setSetting('subtitle_cloud_config', { url: '', connected: false });
+  setSetting('subtitle_cloud_config', { url: '', urls: [], libraries: [], connected: false });
 }
 
 export interface CloudCatalogItem {
@@ -109,25 +304,111 @@ export async function fetchCloudCatalog(params: {
   q?: string;
   offset?: number;
   limit?: number;
+  priority?: string;
 }) {
-  const baseUrl = requireCloudBaseUrl();
-  const sp = new URLSearchParams();
-  if (params.cat && params.cat !== 'all') sp.set('category', params.cat);
-  if (params.sort) sp.set('sort', params.sort);
-  if (params.q) sp.set('q', params.q);
-  sp.set('offset', String(params.offset ?? 0));
-  sp.set('limit', String(params.limit ?? 30));
+  const baseUrls = requireCloudBaseUrls();
+  const limit = params.limit ?? 24;
+  const offset = params.offset ?? 0;
 
-  const url = `${baseUrl}/api/v1/items?${sp.toString()}`;
-  const resp = await fetch(url, { headers: HEADERS, signal: AbortSignal.timeout(15000) });
-  if (!resp.ok) {
-    throw new Error(`远程字幕特效库访问失败 (HTTP ${resp.status})`);
+  if (baseUrls.length === 0) {
+    return { ok: true, total: 0, category_counts: {}, items: [] };
   }
-  return (await resp.json()) as {
-    ok: boolean;
-    total: number;
-    category_counts?: Record<string, number>;
-    items: CloudCatalogItem[];
+
+  if (baseUrls.length === 1) {
+    const baseUrl = baseUrls[0];
+    const sp = new URLSearchParams();
+    if (params.cat && params.cat !== 'all') sp.set('category', params.cat);
+    if (params.sort) sp.set('sort', params.sort);
+    if (params.q) sp.set('q', params.q);
+    sp.set('offset', String(offset));
+    sp.set('limit', String(limit));
+
+    const url = `${baseUrl}/api/v1/items?${sp.toString()}`;
+    const resp = await fetch(url, { headers: HEADERS, signal: AbortSignal.timeout(15000) });
+    if (!resp.ok) {
+      throw new Error(`远程字幕特效库访问失败 (HTTP ${resp.status})`);
+    }
+    const data = (await resp.json()) as {
+      ok: boolean;
+      total: number;
+      category_counts?: Record<string, number>;
+      items: CloudCatalogItem[];
+    };
+    const label = deriveLibraryLabel(baseUrl);
+    return {
+      ...data,
+      category_counts: normalizeCategoryCounts(data.category_counts),
+      items: (data.items || []).map((it) => ({ ...it, _cloudBaseUrl: baseUrl, _cloudLabel: label })),
+    };
+  }
+
+  // Multi-library merge: if a priority library is pinned, place its items FIRST at the top
+  const priorityUrl = params.priority && baseUrls.includes(params.priority) ? params.priority : '';
+  const orderedUrls = priorityUrl
+    ? [priorityUrl, ...baseUrls.filter((u) => u !== priorityUrl)]
+    : baseUrls;
+
+  const perLimit = Math.max(8, Math.ceil(limit / orderedUrls.length));
+  const perOffset = Math.floor(offset / orderedUrls.length);
+  const results = await Promise.allSettled(
+    orderedUrls.map(async (baseUrl) => {
+      const isPriority = priorityUrl && baseUrl === priorityUrl;
+      const sp = new URLSearchParams();
+      if (params.cat && params.cat !== 'all') sp.set('category', params.cat);
+      if (params.sort) sp.set('sort', params.sort);
+      if (params.q) sp.set('q', params.q);
+      sp.set('offset', String(isPriority ? offset : perOffset));
+      sp.set('limit', String(isPriority ? limit : perLimit));
+      const resp = await fetch(`${baseUrl}/api/v1/items?${sp.toString()}`, {
+        headers: HEADERS,
+        signal: AbortSignal.timeout(15000),
+      });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const json = (await resp.json()) as {
+        ok: boolean;
+        total: number;
+        category_counts?: Record<string, number>;
+        items: CloudCatalogItem[];
+      };
+      const label = deriveLibraryLabel(baseUrl);
+      return { baseUrl, label, json, isPriority: Boolean(isPriority) };
+    })
+  );
+
+  let total = 0;
+  const categoryCounts: Record<string, number> = {};
+  const priorityItems: Array<CloudCatalogItem & { _cloudBaseUrl: string; _cloudLabel: string }> = [];
+  const otherBuckets: Array<Array<CloudCatalogItem & { _cloudBaseUrl: string; _cloudLabel: string }>> = [];
+  for (const r of results) {
+    if (r.status !== 'fulfilled') continue;
+    const { baseUrl, label, json, isPriority } = r.value;
+    total += json.total || 0;
+    for (const [k, v] of Object.entries(json.category_counts || {})) {
+      const nk = normalizeCategoryKey(k);
+      categoryCounts[nk] = (categoryCounts[nk] || 0) + (Number(v) || 0);
+    }
+    const mapped = (json.items || []).map((it) => ({ ...it, _cloudBaseUrl: baseUrl, _cloudLabel: label }));
+    if (isPriority) {
+      priorityItems.push(...mapped);
+    } else {
+      otherBuckets.push(mapped);
+    }
+  }
+
+  // If pinned, priority library items come FIRST; otherwise round-robin interleave
+  const mergedItems: Array<CloudCatalogItem & { _cloudBaseUrl: string; _cloudLabel: string }> = [...priorityItems];
+  const maxLen = Math.max(0, ...otherBuckets.map((b) => b.length));
+  for (let i = 0; i < maxLen; i++) {
+    for (const b of otherBuckets) {
+      if (b[i]) mergedItems.push(b[i]);
+    }
+  }
+
+  return {
+    ok: true,
+    total,
+    category_counts: categoryCounts,
+    items: mergedItems.slice(0, limit),
   };
 }
 
@@ -197,14 +478,14 @@ async function downloadToCacheIfNeeded(remoteUrl: string, localFilename: string)
   return { filePath: target, cached: false };
 }
 
-export async function importCloudItemToLocal(item: CloudCatalogItem): Promise<{
+export async function importCloudItemToLocal(item: CloudCatalogItem & { _cloudBaseUrl?: string }): Promise<{
   templateType: 'subtitle' | 'effect';
   templateId: string;
   localUrl?: string;
   style?: Record<string, unknown>;
   cachedFiles: string[];
 }> {
-  const baseUrl = requireCloudBaseUrl();
+  const baseUrl = item._cloudBaseUrl || requireCloudBaseUrl();
   const now = new Date().toISOString();
   const cachedFiles: string[] = [];
 
@@ -328,4 +609,113 @@ export async function importCloudItemToLocal(item: CloudCatalogItem): Promise<{
       now
     );
   return { templateType: 'effect', templateId: eid, localUrl: localPreviewUrl, cachedFiles };
+}
+
+/* ==================== 原站 1:1 渲染内核代理与缓存 ==================== */
+
+const ORIGIN_KERNEL_PLAIN = [
+  '/vk-kernel/vk-kernel.bundle.min.js',
+  '/vk-kernel/reels-ae-typography.js',
+  '/advent/player.js',
+];
+
+const ORIGIN_KERNEL_MODULES = [
+  { varName: 'vnStyleMerge', path: '/vn-style-merge.js', optional: true },
+  { varName: 'vnSubtitle', path: '/vn-subtitle-renderer.js', optional: false },
+  { varName: 'vnOverlay', path: '/vn-overlay-renderer.js', optional: false },
+  { varName: 'vnBridge', path: '/vk-kernel-bridge.js', optional: false },
+];
+
+const originBundleMemCache = new Map<string, { code: string; fontsJson: string; baseUrl: string; at: number }>();
+
+async function fetchOriginTextFromBase(baseUrl: string, relPath: string, timeoutMs = 18000): Promise<string> {
+  const resp = await fetch(`${baseUrl}${relPath}`, {
+    headers: HEADERS,
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  if (!resp.ok) throw new Error(`资源库返回 HTTP ${resp.status} (${relPath})`);
+  return await resp.text();
+}
+
+function transformOriginEsModule(src: string): {
+  body: string;
+  imports: Array<{ file: string; names: string[] }>;
+  exports: string[];
+} {
+  const imports: Array<{ file: string; names: string[] }> = [];
+  const exports: string[] = [];
+  let body = src.replace(/import\s*\{([^}]*)\}\s*from\s*['"]([^'"]+)['"];?/g, (_m, namesRaw: string, from: string) => {
+    const names = namesRaw.split(',').map((n) => n.trim()).filter(Boolean);
+    imports.push({ file: from.split('?')[0]?.split('/').pop() ?? '', names });
+    return '';
+  });
+  body = body.replace(/export\s*\{([^}]*)\};?/g, (_m, namesRaw: string) => {
+    for (const n of namesRaw.split(',').map((s) => s.trim()).filter(Boolean)) {
+      exports.push(n.split(/\s+as\s+/).pop() ?? n);
+    }
+    return '';
+  });
+  body = body.replace(/export\s+((?:async\s+)?function|const|let|var|class)\s+([A-Za-z_$][\w$]*)/g, (_m, kind: string, name: string) => {
+    exports.push(name);
+    return `${kind} ${name}`;
+  });
+  return { body, imports, exports: [...new Set(exports)] };
+}
+
+export async function getOriginBundle(): Promise<{ code: string; fontsJson: string; baseUrl: string }> {
+  const cfg = getSavedCloudConfig();
+  const baseUrl = cfg.connected && cfg.url ? cfg.url : 'https://tl-subtitle-cloud.wheeler2026.workers.dev';
+  const cached = originBundleMemCache.get(baseUrl);
+  if (cached && Date.now() - cached.at < 3600_000) {
+    return { code: cached.code, fontsJson: cached.fontsJson, baseUrl: cached.baseUrl };
+  }
+
+  const diskFile = path.join(SUBTITLE_CACHE_DIR, `origin-bundle-${Buffer.from(baseUrl).toString('base64url').slice(0, 24)}.json`);
+  try {
+    const [plainParts, moduleParts, fontsRaw] = await Promise.all([
+      Promise.all(ORIGIN_KERNEL_PLAIN.map((p) => fetchOriginTextFromBase(baseUrl, p).catch(() => ''))),
+      Promise.all(
+        ORIGIN_KERNEL_MODULES.map((m) =>
+          m.optional ? fetchOriginTextFromBase(baseUrl, m.path).catch(() => '') : fetchOriginTextFromBase(baseUrl, m.path)
+        )
+      ),
+      fetchOriginTextFromBase(baseUrl, '/api/v1/fonts'),
+    ]);
+    const fileToVar = new Map(ORIGIN_KERNEL_MODULES.map((m) => [m.path.split('/').pop() ?? '', m.varName]));
+    const moduleCode = ORIGIN_KERNEL_MODULES.map((m, i) => {
+      const rawSrc = moduleParts[i] ?? '';
+      if (!rawSrc.trim()) return `window.__vnModules.${m.varName}={};`;
+      const src = rawSrc.replaceAll('url(/r2/', `url(${baseUrl}/r2/`);
+      const { body, imports, exports } = transformOriginEsModule(src);
+      const destructure = imports
+        .map((imp) => {
+          const varName = fileToVar.get(imp.file);
+          if (!varName) return '';
+          return `const {${imp.names.join(',')}}=window.__vnModules.${varName};`;
+        })
+        .join('\n');
+      return `window.__vnModules.${m.varName}=(function(){'use strict';\n${destructure}\n${body}\nreturn {${exports.join(',')}};\n})();`;
+    });
+    const inner = [
+      'window.__vnModules={};',
+      ...plainParts,
+      ...moduleCode,
+      'window.__vnBridge=window.__vnModules.vnBridge;',
+    ].join('\n;\n');
+    const code = `if(window.__vnKernelBase!==${JSON.stringify(baseUrl)}){window.__vnKernelBase=${JSON.stringify(baseUrl)};\n${inner}\n}`;
+    const parsedFonts = JSON.parse(fontsRaw) as { fonts?: Record<string, unknown> };
+    const fontsJson = JSON.stringify(parsedFonts?.fonts || {});
+    const result = { code, fontsJson, baseUrl, at: Date.now() };
+    originBundleMemCache.set(baseUrl, result);
+    try {
+      fs.writeFileSync(diskFile, JSON.stringify({ code, fontsJson, baseUrl }), 'utf8');
+    } catch { /* ignore */ }
+    return { code, fontsJson, baseUrl };
+  } catch (err) {
+    if (fs.existsSync(diskFile)) {
+      const disk = JSON.parse(fs.readFileSync(diskFile, 'utf8')) as { code: string; fontsJson: string; baseUrl: string };
+      return disk;
+    }
+    throw err;
+  }
 }

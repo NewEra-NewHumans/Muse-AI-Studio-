@@ -389,6 +389,16 @@ const MIGRATIONS: Array<{ version: number; name: string; sql: string }> = [
       );
     `,
   },
+  {
+    version: 2,
+    name: 'factory_studio_enhancements',
+    sql: `
+      ALTER TABLE text_documents ADD COLUMN is_starred INTEGER DEFAULT 0;
+      ALTER TABLE text_documents ADD COLUMN script_type TEXT DEFAULT 'short';
+      ALTER TABLE text_documents ADD COLUMN paired_audio_id TEXT DEFAULT '';
+      ALTER TABLE video_assets ADD COLUMN source_url TEXT DEFAULT '';
+    `,
+  },
 ];
 
 function runMigrations() {

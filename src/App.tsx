@@ -54,19 +54,19 @@ export function App() {
 
   return (
     <div className="flex h-screen w-screen flex-col overflow-hidden bg-zinc-950 text-zinc-100">
-      {/* Top Primary Navigation Bar */}
-      <header className="flex h-14 shrink-0 items-center justify-between gap-3 border-b border-zinc-800 bg-zinc-950/95 px-4 backdrop-blur">
-        <div className="flex items-center gap-4 overflow-x-auto">
-          <div className="flex items-center gap-2 shrink-0 pr-2">
+      {/* Top Primary Navigation Bar (Compact) */}
+      <header className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-zinc-800 bg-zinc-950/95 px-3 backdrop-blur">
+        <div className="flex items-center gap-3 overflow-x-auto">
+          <div className="flex items-center gap-1.5 shrink-0 pr-1">
             <img
               src="/favicon.png"
               alt="Muse AI Studio"
-              className="h-7 w-7 rounded-lg border border-violet-500/30 object-cover"
+              className="h-5 w-5 rounded border border-violet-500/30 object-cover"
             />
-            <span className="text-sm font-bold tracking-tight text-zinc-100">Muse AI Studio</span>
+            <span className="text-xs font-bold tracking-tight text-zinc-100">Muse AI Studio</span>
           </div>
 
-          <nav className="flex items-center gap-1">
+          <nav className="flex items-center gap-0.5">
             {NAV_ITEMS.map((item) => {
               const Icon = item.icon;
               const active = activeTab === item.id;
@@ -75,13 +75,13 @@ export function App() {
                   key={item.id}
                   type="button"
                   onClick={() => setActiveTab(item.id)}
-                  className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition ${
+                  className={`inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium transition ${
                     active
                       ? 'bg-zinc-800 text-zinc-100 border border-zinc-700'
                       : 'text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200 border border-transparent'
                   }`}
                 >
-                  <Icon className="h-3.5 w-3.5" />
+                  <Icon className="h-3 w-3" />
                   <span>{lang === 'zh' ? item.label : item.enLabel}</span>
                 </button>
               );

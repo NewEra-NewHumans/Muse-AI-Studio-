@@ -138,26 +138,34 @@ export function extractInitialSubtitleStyle(item: Record<string, unknown>): Cust
     };
   }
 
+  const rsp = (style.raw_style_params as Record<string, unknown>) || {};
   const colors = (style.colors as Record<string, unknown>) || {};
   const typo = (style.typography as Record<string, unknown>) || {};
+  const rawColorStr = String(rsp.color_text || colors.text || '#FFFFFF');
+  const firstColor = rawColorStr.includes(',') ? rawColorStr.split(',')[0].trim() : rawColorStr;
   return {
-    fontFamily: String(typo.font_family || item.font_family || 'Microsoft YaHei'),
-    color: String(colors.text || '#FFFFFF'),
-    highlightColor: String(colors.highlight || '#FACC15'),
-    highlightBg: colors.highlight_bg ? String(colors.highlight_bg) : undefined,
+    fontFamily: String(rsp.font_family || typo.font_family || item.font_family || 'Microsoft YaHei'),
+    color: firstColor,
+    highlightColor: String(rsp.color_high || colors.highlight || '#FACC15'),
+    highlightBg: rsp.color_high_bg ? String(rsp.color_high_bg) : colors.highlight_bg ? String(colors.highlight_bg) : undefined,
     scalePercent: 100,
     offsetXPercent: 0,
     offsetYPercent: 0,
     lineHeightPercent: 100,
-    letterSpacingPx: Number(typo.letter_spacing ?? 0),
-    outlineEnabled: Boolean(colors.outline || Number(colors.outline_width_px ?? 0) > 0),
-    outlineColor: String(colors.outline || '#000000'),
-    outlineWidth: Number(colors.outline_width_px ?? 3),
-    bgBox: Boolean(colors.box_bg),
+    letterSpacingPx: Number(rsp.letter_spacing ?? typo.letter_spacing ?? 0),
+    outlineEnabled: rsp.use_stroke !== undefined ? Boolean(rsp.use_stroke) : Boolean(colors.outline || Number(colors.outline_width_px ?? 0) > 0),
+    outlineColor: String(rsp.color_outline || colors.outline || '#000000'),
+    outlineWidth: Number(rsp.border_width ?? colors.outline_width_px ?? 3),
+    bgBox: Boolean(rsp.use_box || colors.box_bg),
     keepOriginalSkin: true,
-    bgColor: String(colors.box_bg || '#1E3A8A'),
-    bgOpacity: colors.box_opacity_0_255 !== undefined ? Math.round((Number(colors.box_opacity_0_255) / 255) * 100) : 95,
-    bgRadius: Number(colors.box_radius_px ?? 10),
+    bgColor: String(rsp.color_bg || colors.box_bg || '#1E3A8A'),
+    bgOpacity:
+      rsp.opacity_bg !== undefined
+        ? Math.round((Number(rsp.opacity_bg) / 255) * 100)
+        : colors.box_opacity_0_255 !== undefined
+          ? Math.round((Number(colors.box_opacity_0_255) / 255) * 100)
+          : 95,
+    bgRadius: Number(rsp.box_radius ?? colors.box_radius_px ?? 10),
     animation: item.category === '覆层' || String(item.id || '').startsWith('O-') ? '原版默认' : '原片默认',
     raw: style,
   };
@@ -193,7 +201,7 @@ export function SubtitleEditorModal({
             (rawStyleObj.sample_text as string) ||
             'Panginoon, hinihiling ko\nngayon\nna alisin ang lahat ng\npangamba,\npagod at kalungkutan\nng bawat nanonood nito.\nBuksan ang pinto ng\nbiyaya\npara sa kanilang pamilya.\nAmen.'
         )
-      : String((rawStyleObj.sample_text as string) || 'Panatilihing payapa ang');
+      : String((rawStyleObj.sample_text as string) || (rawStyleObj.sample_text_vi as string) || (rawStyleObj.sample_text_my as string) || 'Panatilihing payapa ang');
 
   const storageKey = `muse_custom_style_${code}`;
   const defaultStyle = extractInitialSubtitleStyle(item);

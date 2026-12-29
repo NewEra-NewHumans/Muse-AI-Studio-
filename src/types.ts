@@ -108,6 +108,9 @@ export interface TextDocumentItem {
   subtitle_template_id: string;
   bgm_asset_id: string;
   remark: string;
+  is_starred?: number;
+  script_type?: string;
+  paired_audio_id?: string;
 }
 
 export interface AudioAssetItem {
@@ -134,6 +137,7 @@ export interface VideoAssetItem {
   has_audio: number;
   url: string;
   thumbnail_url: string | null;
+  source_url?: string;
 }
 
 export interface MediaMatchItem {

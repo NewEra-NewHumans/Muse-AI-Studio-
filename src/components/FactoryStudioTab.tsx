@@ -1,5 +1,8 @@
 import {
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  CloudDownload,
   Download,
   Flame,
   Loader2,
@@ -9,6 +12,10 @@ import {
   RotateCcw,
   Search,
   Sliders,
+  Stamp,
+  Star,
+  Sun,
+  Trash2,
   Upload,
   X,
 } from 'lucide-react';
@@ -16,11 +23,29 @@ import { type PointerEvent as ReactPointerEvent, useEffect, useRef, useState } f
 import { api } from '../api';
 import { useMuseStore } from '../store/useMuseStore';
 import type { AudioAssetItem, TextDocumentItem, VideoAssetItem } from '../types';
+import { DEFAULT_MOTION, type LayerMotion, MOTION_OPTIONS, motionAt } from '../utils/layerMotion';
+import { DEFAULT_VIDEO_ADJUST, type VideoAdjust, videoAdjustToCssFilter } from '../utils/videoAdjust';
+import { ensureOriginKernelLoaded, OriginSubtitleCanvas, resetOriginKernelCache } from './OriginSubtitleCanvas';
 import { type CustomSubtitleStyle, SubtitleEditorModal } from './SubtitleEditorModal';
+import { TextAudioModal } from './TextAudioModal';
+import { VideoAdjustModal } from './VideoAdjustModal';
+import { DEFAULT_WATERMARK, WatermarkModal, type WatermarkSettings } from './WatermarkModal';
+
+export interface StudioAnimationLayer {
+  id: string;
+  code: string;
+  name: string;
+  url: string;
+  x: number;
+  y: number;
+  scale: number;
+  motion: LayerMotion;
+}
 
 export interface StudioEdition {
   id: string;
   name: string;
+  selectedForExport?: boolean;
   textDocId?: string;
   scriptText: string;
   audioId?: string;
@@ -31,8 +56,13 @@ export interface StudioEdition {
   videoId?: string;
   videoName?: string;
   videoUrl?: string;
+  videoAdjust?: VideoAdjust;
+  videoLayout?: { x: number; y: number; wPct: number; hPct: number };
+  videoDims?: { width: number; height: number };
+  videoCrop?: { xPct: number; zoom: number };
   subtitleCode?: string;
   subtitleName?: string;
+  subtitleItem?: Record<string, unknown>;
   subtitleStyle?: Record<string, unknown>;
   subtitlePos: { x: number; y: number; scale: number };
   borderCode?: string;
@@ -45,10 +75,19 @@ export interface StudioEdition {
   animationName?: string;
   animationUrl?: string;
   animationPos?: { x: number; y: number; scale: number };
+  animationLayers?: StudioAnimationLayer[];
   exportedUrl?: string;
+  exportedWebmUrl?: string;
 }
 
-type ResourceTab = 'text_audio' | 'video' | 'subtitle' | 'scroll' | 'animation' | 'particle' | 'border' | 'combo' | 'advent';
+type ResourceTab =
+  | 'text_audio'
+  | 'video'
+  | 'subtitle'
+  | 'scroll'
+  | 'animation'
+  | 'particle'
+  | 'border';
 
 const CLOUD_CAT_MAP: Record<Exclude<ResourceTab, 'text_audio' | 'video'>, string> = {
   subtitle: '字幕',
@@ -56,64 +95,116 @@ const CLOUD_CAT_MAP: Record<Exclude<ResourceTab, 'text_audio' | 'video'>, string
   animation: '动画小元素',
   particle: '粒子特效',
   border: '动态边框',
-  combo: '字幕组合',
-  advent: 'advent',
 };
 
-const CLOUD_TABS = new Set<ResourceTab>(['subtitle', 'scroll', 'animation', 'particle', 'border', 'combo', 'advent']);
+const CLOUD_TABS = new Set<ResourceTab>(['subtitle', 'scroll', 'animation', 'particle', 'border']);
+
+const loadedFontCache = new Set<string>();
+function ensureCloudFontLoaded(assets?: Record<string, unknown>) {
+  const fonts = Array.isArray(assets?.required_fonts) ? (assets.required_fonts as Array<{ family?: string; url?: string }>) : [];
+  for (const f of fonts) {
+    if (!f?.family || !f?.url || loadedFontCache.has(f.family)) continue;
+    loadedFontCache.add(f.family);
+    try {
+      const face = new FontFace(f.family, `url(${f.url})`);
+      face.load().then((loaded) => document.fonts.add(loaded)).catch(() => {});
+    } catch {}
+  }
+}
 
 function RichSubtitlePreview({
   text,
   styleObj,
+  assetsObj,
   compact = false,
+  animate = true,
 }: {
   text: string;
   styleObj?: Record<string, unknown>;
+  assetsObj?: Record<string, unknown>;
   compact?: boolean;
+  animate?: boolean;
 }) {
+  useEffect(() => {
+    ensureCloudFontLoaded(assetsObj);
+  }, [assetsObj]);
+
   const raw = (styleObj?.raw as Record<string, unknown>) || styleObj || {};
   const layers = Array.isArray(raw.layers) ? (raw.layers as Array<Record<string, unknown>>) : null;
   const scrollLayer = layers ? layers.find((l) => l.type === 'scroll') || layers[0] : null;
   const maskLayer = layers ? layers.find((l) => l.type === 'solid_mask') : null;
 
+  const rsp = (raw.raw_style_params as Record<string, unknown>) || {};
   const colors = (raw.colors as Record<string, string | number | null>) || (styleObj as Record<string, string | number | null>) || {};
   const typo = (raw.typography as Record<string, unknown>) || {};
 
-  const effectiveText = scrollLayer && typeof scrollLayer.content === 'string' && scrollLayer.content.trim() ? scrollLayer.content : text;
-  const textColor = scrollLayer ? String(scrollLayer.color || '#FFFFFF') : String(colors.text || colors.color || '#FFFFFF');
+  const effectiveText =
+    scrollLayer && typeof scrollLayer.content === 'string' && scrollLayer.content.trim()
+      ? scrollLayer.content
+      : text;
+
+  const rawColorStr = String(rsp.color_text || colors.text || colors.color || '#FFFFFF');
+  const firstSolidColor = rawColorStr.includes(',') ? rawColorStr.split(',')[0].trim() : rawColorStr;
+  const textColor = scrollLayer ? String(scrollLayer.color || '#FFFFFF') : firstSolidColor;
+
+  const gradColorsRaw = String(rsp.text_gradient_colors || colors.gradient_colors || (rawColorStr.includes(',') ? rawColorStr : ''));
+  const hasGradient = Boolean(rsp.text_gradient_enabled || colors.gradient_text_enabled || rawColorStr.includes(',')) && gradColorsRaw.includes(',');
+  const gradDir = String(rsp.text_gradient_direction || 'vertical') === 'horizontal' ? 'to right' : 'to bottom';
+  const gradList = gradColorsRaw.split(',').map((s) => s.trim()).filter(Boolean);
+
+  const highEnabled = rsp.highlight_enabled !== false && rsp.karaoke_highlight !== false;
   const highColor = scrollLayer
     ? String(scrollLayer.scroll_tw_active_color || scrollLayer.scroll_title_color || '#FACC15')
-    : String(colors.highlight || colors.highlightColor || '#FACC15');
-  const highBg = styleObj?.highlightBg ? String(styleObj.highlightBg) : colors.highlight_bg ? String(colors.highlight_bg) : undefined;
+    : String(rsp.color_high || colors.highlight || colors.highlightColor || '#FACC15');
+  const highBg = styleObj?.highlightBg
+    ? String(styleObj.highlightBg)
+    : rsp.color_high_bg && (rsp.dynamic_box || rsp.opacity_high_bg)
+      ? String(rsp.color_high_bg)
+      : colors.highlight_bg
+        ? String(colors.highlight_bg)
+        : undefined;
+  const highScale = Number(rsp.highlight_scale ?? 112) / 100;
+
   const outlineEnabled = scrollLayer
     ? Boolean(scrollLayer.use_stroke && Number(scrollLayer.stroke_width ?? 0) > 0)
     : styleObj?.outlineEnabled !== undefined
       ? Boolean(styleObj.outlineEnabled)
-      : true;
+      : rsp.use_stroke !== undefined
+        ? Boolean(rsp.use_stroke)
+        : true;
   const outlineColor = scrollLayer
     ? String(scrollLayer.stroke_color || '#000000')
-    : colors.outline || colors.outlineColor
-      ? String(colors.outline || colors.outlineColor)
-      : '#000000';
-  const outlineW = scrollLayer ? Number(scrollLayer.stroke_width ?? 2) : Number(styleObj?.outlineWidth ?? colors.outline_width_px ?? 3);
+    : String(rsp.color_outline || colors.outline || colors.outlineColor || '#000000');
+  const outlineW = scrollLayer
+    ? Number(scrollLayer.stroke_width ?? 2)
+    : Number(styleObj?.outlineWidth ?? rsp.border_width ?? colors.outline_width_px ?? 3);
+
+  const shadowColor = String(rsp.color_shadow || colors.shadow || '#000000');
+  const shadowBlur = Number(rsp.shadow_blur ?? colors.shadow_blur ?? 6);
+  const shadowOffY = Number(rsp.shadow_offset_y ?? 2);
+
   const bgEnabled = scrollLayer
     ? Boolean(scrollLayer.bg_enabled || scrollLayer.scroll_body_bg_enabled)
     : styleObj?.bgBox !== undefined
       ? Boolean(styleObj.bgBox)
-      : Boolean(colors.box_bg || colors.bgColor);
+      : Boolean(rsp.use_box || colors.box_bg || colors.bgColor);
   const boxBg = bgEnabled
-    ? String(scrollLayer?.bg_color || scrollLayer?.scroll_body_bg_color || colors.box_bg || colors.bgColor || '#1E3A8A')
+    ? String(scrollLayer?.bg_color || scrollLayer?.scroll_body_bg_color || rsp.color_bg || colors.box_bg || colors.bgColor || '#1E3A8A')
     : undefined;
   const boxOpacity = scrollLayer
     ? Math.round((Number(scrollLayer.bg_opacity ?? scrollLayer.scroll_body_bg_opacity ?? 180) / 255) * 100)
-    : Number(styleObj?.bgOpacity ?? 90);
+    : rsp.opacity_bg !== undefined
+      ? Math.round((Number(rsp.opacity_bg) / 255) * 100)
+      : Number(styleObj?.bgOpacity ?? 92);
   const boxRadius = scrollLayer
     ? Number(scrollLayer.bg_radius ?? scrollLayer.scroll_body_bg_radius ?? 8)
-    : Number(styleObj?.bgRadius ?? colors.box_radius_px ?? 8);
+    : Number(styleObj?.bgRadius ?? rsp.box_radius ?? colors.box_radius_px ?? 8);
   const fontFamily = scrollLayer
     ? String(scrollLayer.font_family || 'system-ui, sans-serif')
-    : String(typo.font_family || styleObj?.fontFamily || 'system-ui, sans-serif');
-  const isStatic = styleObj?.animation === '静态无动效' || styleObj?.animation === '静态完整显示';
+    : String(rsp.font_family || typo.font_family || styleObj?.fontFamily || 'system-ui, sans-serif');
+  const isItalic = Boolean(rsp.italic || typo.italic);
+  const isUppercase = Boolean(rsp.uppercase || typo.uppercase || rsp.text_transform === 'uppercase');
+  const isStatic = styleObj?.animation === '静态无动效' || styleObj?.animation === '静态完整显示' || !highEnabled;
 
   const hexToRgba = (hex: string, pct: number) => {
     const clean = hex.replace('#', '');
@@ -135,10 +226,10 @@ function RichSubtitlePreview({
 
   useEffect(() => {
     const count = scrollLayer ? scrollLines.length : words.length;
-    if (isStatic || count <= 1) return;
+    if (!animate || isStatic || count <= 1) return;
     const timer = setInterval(() => setTick((t) => (t + 1) % count), scrollLayer ? 900 : 460);
     return () => clearInterval(timer);
-  }, [isStatic, scrollLayer, scrollLines.length, words.length]);
+  }, [animate, isStatic, scrollLayer, scrollLines.length, words.length]);
 
   if (scrollLayer) {
     const activeLine = isStatic ? -1 : tick % Math.max(1, scrollLines.length);
@@ -199,34 +290,46 @@ function RichSubtitlePreview({
       className={`inline-block max-w-full text-center leading-snug ${compact ? 'text-[13px]' : 'text-base'}`}
       style={{
         fontFamily,
-        fontWeight: typo.bold === false ? 500 : 800,
-        fontStyle: typo.italic ? 'italic' : 'normal',
-        textTransform: typo.uppercase ? 'uppercase' : 'none',
+        fontWeight: typo.bold === false || rsp.bold === false ? 500 : 800,
+        fontStyle: isItalic ? 'italic' : 'normal',
+        textTransform: isUppercase ? 'uppercase' : 'none',
         lineHeight: styleObj?.lineHeightPercent ? `${styleObj.lineHeightPercent}%` : undefined,
-        letterSpacing: styleObj?.letterSpacingPx !== undefined ? `${styleObj.letterSpacingPx}px` : undefined,
-        backgroundColor: boxBg || 'transparent',
+        letterSpacing: styleObj?.letterSpacingPx !== undefined ? `${styleObj.letterSpacingPx}px` : rsp.letter_spacing ? `${rsp.letter_spacing}px` : undefined,
+        backgroundColor: boxBg ? hexToRgba(boxBg, boxOpacity) : 'transparent',
         borderRadius: boxBg ? `${boxRadius}px` : undefined,
         padding: boxBg ? (compact ? '4px 8px' : '6px 12px') : undefined,
         textShadow:
           outlineEnabled && outlineColor
-            ? `0 0 ${outlineW * 1.4}px ${outlineColor}, -1px -1px 0 ${outlineColor}, 1px -1px 0 ${outlineColor}, -1px 1px 0 ${outlineColor}, 1px 1px 0 ${outlineColor}, 0 2px 6px rgba(0,0,0,0.8)`
-            : '0 2px 6px rgba(0,0,0,0.8)',
+            ? `0 0 ${Math.min(12, outlineW * 1.2)}px ${outlineColor}, -1px -1px 0 ${outlineColor}, 1px -1px 0 ${outlineColor}, -1px 1px 0 ${outlineColor}, 1px 1px 0 ${outlineColor}, 0 ${shadowOffY}px ${shadowBlur}px ${shadowColor}`
+            : `0 ${shadowOffY}px ${shadowBlur}px ${shadowColor}`,
       }}
     >
       {words.map((w, i) =>
         i === highIdx ? (
           <span
             key={i}
-            className="mx-0.5 inline-block rounded px-1 transition-transform duration-150 scale-110"
+            className="mx-0.5 inline-block rounded px-1 transition-transform duration-150"
             style={{
               color: highColor,
               backgroundColor: highBg || 'transparent',
+              transform: `scale(${Math.max(1.05, Math.min(1.25, highScale))})`,
             }}
           >
             {w}
           </span>
         ) : (
-          <span key={i} style={{ color: textColor }}>
+          <span
+            key={i}
+            style={
+              hasGradient && gradList.length >= 2
+                ? {
+                    backgroundImage: `linear-gradient(${gradDir}, ${gradList.join(', ')})`,
+                    WebkitBackgroundClip: 'text',
+                    WebkitTextFillColor: 'transparent',
+                  }
+                : { color: textColor }
+            }
+          >
             {w}{' '}
           </span>
         )
@@ -260,17 +363,56 @@ export function FactoryStudioTab({
     {
       id: 'ed-1',
       name: '第 1 版',
+      selectedForExport: true,
       scriptText: '',
       subtitlePos: { x: 50, y: 68, scale: 100 },
       animationPos: { x: 50, y: 34, scale: 100 },
+      animationLayers: [],
     },
   ]);
   const [activeEdId, setActiveEdId] = useState('ed-1');
+  const [activeLayerId, setActiveLayerId] = useState<string | null>(null);
+  const [activeLayerMode, setActiveLayerMode] = useState<'video' | 'subtitle' | 'element' | 'watermark'>('subtitle');
   const [resTab, setResTab] = useState<ResourceTab>('subtitle');
+
+  // Modals & Drawers
+  const [watermark, setWatermark] = useState<WatermarkSettings>(DEFAULT_WATERMARK);
+  const [watermarkModalOpen, setWatermarkModalOpen] = useState(false);
+  const [videoAdjustModalOpen, setVideoAdjustModalOpen] = useState(false);
+  const [textAudioModalOpen, setTextAudioModalOpen] = useState(false);
+  const [animDrawerOpen, setAnimDrawerOpen] = useState(true);
+  const [motionDrawerOpen, setMotionDrawerOpen] = useState(true);
+  const motionRafRef = useRef<number | null>(null);
+
+  const triggerPreviewMotionOnce = (durSec: number, delaySec: number) => {
+    if (motionRafRef.current) cancelAnimationFrame(motionRafRef.current);
+    const totalMs = Math.max(300, (durSec + delaySec + 0.15) * 1000);
+    const start = performance.now();
+    const tick = (now: number) => {
+      const elapsedSec = (now - start) / 1000;
+      setCurrentTime(elapsedSec);
+      if (now - start < totalMs) {
+        motionRafRef.current = requestAnimationFrame(tick);
+      } else {
+        motionRafRef.current = null;
+      }
+    };
+    motionRafRef.current = requestAnimationFrame(tick);
+  };
+
+  // Batch delete selection for scripts & videos in Studio
+  const [selectedTextIds, setSelectedTextIds] = useState<Set<string>>(new Set());
+  const [selectedVideoIds, setSelectedVideoIds] = useState<Set<string>>(new Set());
+  const [videoUrlInput, setVideoUrlInput] = useState('');
+  const [videoUrlBusy, setVideoUrlBusy] = useState(false);
 
   const [cloudUrlInput, setCloudUrlInput] = useState('');
   const [cloudConnected, setCloudConnected] = useState(false);
   const [cloudSavedUrl, setCloudSavedUrl] = useState('');
+  const [cloudLibraries, setCloudLibraries] = useState<Array<{ url: string; label: string; enabled?: boolean; total: number }>>([]);
+  const [addCloudOpen, setAddCloudOpen] = useState(false);
+  const [addCloudUrlInput, setAddCloudUrlInput] = useState('');
+  const [syncingClouds, setSyncingClouds] = useState(false);
   const [cloudCounts, setCloudCounts] = useState<Record<string, number>>({});
   const [cloudPanelOpen, setCloudPanelOpen] = useState(true);
   const [cloudConnecting, setCloudConnecting] = useState(false);
@@ -282,7 +424,7 @@ export function FactoryStudioTab({
   const [cloudLoading, setCloudLoading] = useState(false);
   const [cloudQuery, setCloudQuery] = useState('');
   const [cloudSort, setCloudSort] = useState<'default' | 'hot' | 'latest' | 'random'>('default');
-  const [subCatFilter, setSubCatFilter] = useState<'字幕' | '覆层' | '字幕组合' | 'advent'>('字幕');
+  const [hoveredCloudId, setHoveredCloudId] = useState<string | null>(null);
   const [editingSubItem, setEditingSubItem] = useState<Record<string, unknown> | null>(null);
 
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -291,8 +433,14 @@ export function FactoryStudioTab({
   const [playing, setPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
-  const [dragMode, setDragMode] = useState<null | 'sub' | 'sub-resize' | 'anim' | 'anim-resize'>(null);
-  const dragOriginRef = useRef<{ clientX: number; clientY: number; scale: number }>({ clientX: 0, clientY: 0, scale: 100 });
+  const [dragMode, setDragMode] = useState<
+    null | 'video' | 'video-w' | 'video-h' | 'video-scale' | 'sub' | 'sub-resize' | 'anim' | 'anim-resize' | 'wm'
+  >(null);
+  const dragOriginRef = useRef<{ clientX: number; clientY: number; scale: number; wPct?: number; hPct?: number }>({
+    clientX: 0,
+    clientY: 0,
+    scale: 100,
+  });
   const [exporting, setExporting] = useState(false);
 
   const activeEd = editions.find((e) => e.id === activeEdId) ?? editions[0];
@@ -309,8 +457,19 @@ export function FactoryStudioTab({
           setCloudConnected(true);
           setCloudSavedUrl(cfg.url);
           setCloudUrlInput(cfg.url);
+          setCloudLibraries(cfg.libraries || [{ url: cfg.url, label: '资源库', enabled: true, total: cfg.total || 0 }]);
           setCloudCounts(cfg.categoryCounts || {});
           setCloudPanelOpen(false);
+          // Background auto-sync to pick up any newly added remote items on startup
+          api
+            .syncCloudLibraries()
+            .then((synced) => {
+              if (synced.connected) {
+                setCloudLibraries(synced.libraries || []);
+                setCloudCounts(synced.categoryCounts || {});
+              }
+            })
+            .catch(() => {});
         }
       })
       .catch(() => {});
@@ -336,19 +495,22 @@ export function FactoryStudioTab({
     if (Object.keys(patch).length > 0) updateActiveEd(patch);
   }, [texts.length, audios.length, videos.length]);
 
+  const [cloudPriorityUrl, setCloudPriorityUrl] = useState<string>('');
+
   const loadCloudTabItems = async (
     tab: Exclude<ResourceTab, 'text_audio' | 'video'>,
     q = cloudQuery,
     sort = cloudSort,
     offset = 0,
-    append = false
+    append = false,
+    priorityUrl = cloudPriorityUrl
   ) => {
     if (!cloudConnected) return;
     setCloudLoading(true);
     setCloudError(null);
     try {
       const cat = CLOUD_CAT_MAP[tab];
-      const res = await api.fetchCloudCatalog({ cat, q, sort, offset, limit: 60 });
+      const res = await api.fetchCloudCatalog({ cat, q, sort, offset, limit: 24, priority: priorityUrl || undefined });
       setCloudItems((prev) => (append ? [...prev, ...(res.items || [])] : res.items || []));
       setCloudTotal(res.total || 0);
       setCloudOffset(offset);
@@ -360,25 +522,54 @@ export function FactoryStudioTab({
     }
   };
 
+  const [originKernelReady, setOriginKernelReady] = useState(Boolean(window.__vnBridge));
+
+  useEffect(() => {
+    if (cloudConnected) {
+      resetOriginKernelCache();
+      ensureOriginKernelLoaded(cloudSavedUrl).then((ok) => setOriginKernelReady(ok));
+    }
+  }, [cloudConnected, cloudSavedUrl]);
+
+  const cloudLibKey = cloudLibraries.map((l) => `${l.url}:${l.enabled !== false}:${l.total}`).join('|');
+
   useEffect(() => {
     if (cloudConnected && CLOUD_TABS.has(resTab)) {
-      loadCloudTabItems(resTab as Exclude<ResourceTab, 'text_audio' | 'video'>, cloudQuery, cloudSort, 0, false);
+      loadCloudTabItems(resTab as Exclude<ResourceTab, 'text_audio' | 'video'>, cloudQuery, cloudSort, 0, false, cloudPriorityUrl);
     }
-  }, [cloudConnected, resTab, cloudSort]);
+  }, [cloudConnected, cloudLibKey, resTab, cloudSort, cloudPriorityUrl]);
 
-  const handleConnectCloud = async () => {
-    if (!cloudUrlInput.trim()) return;
+  const handleConnectCloud = async (append = false, explicitRaw?: string) => {
+    const raw = (explicitRaw !== undefined ? explicitRaw : append ? addCloudUrlInput : cloudUrlInput).trim();
+    if (!raw) return;
     setCloudConnecting(true);
     setCloudError(null);
     try {
-      const res = await api.connectCloud(cloudUrlInput.trim());
+      const res = await api.connectCloud(raw, append);
+      const counts = res.categoryCounts || {};
       setCloudConnected(true);
       setCloudSavedUrl(res.url);
-      setCloudCounts(res.categoryCounts || {});
+      setCloudLibraries(res.libraries || [{ url: res.url, label: '资源库', total: res.total || 0 }]);
+      setCloudCounts(counts);
       setCloudPanelOpen(false);
-      showToast(`已成功连接资源库 (${res.total ?? 0} 款资源)`);
+      if (append) {
+        setAddCloudUrlInput('');
+        setAddCloudOpen(false);
+      }
+      if (CLOUD_TABS.has(resTab)) {
+        const cat = CLOUD_CAT_MAP[resTab as Exclude<ResourceTab, 'text_audio' | 'video'>];
+        if (cat && (counts[cat] ?? 0) === 0) {
+          setResTab('subtitle');
+        }
+        loadCloudTabItems(resTab as Exclude<ResourceTab, 'text_audio' | 'video'>, cloudQuery, cloudSort, 0, false);
+      }
+      showToast(
+        append
+          ? `已合并新增资源库，当前共 ${(res.libraries || []).length} 个库（${res.total ?? 0} 款资源）`
+          : `已成功连接资源库 (${res.total ?? 0} 款资源)`
+      );
     } catch (err) {
-      setCloudConnected(false);
+      if (!append) setCloudConnected(false);
       setCloudError(err instanceof Error ? err.message : '连接资源库失败');
     } finally {
       setCloudConnecting(false);
@@ -388,25 +579,49 @@ export function FactoryStudioTab({
   const handleSelectCloudItem = async (item: Record<string, unknown>, openModal = false) => {
     const id = String(item.id);
     const name = String(item.name || id);
-    if (openModal) {
+    if (openModal && !['animation'].includes(resTab)) {
       setEditingSubItem(item);
     }
     try {
       const imported = await api.importCloudItem(item);
-      if (resTab === 'subtitle' || resTab === 'scroll' || resTab === 'combo' || resTab === 'advent') {
+      if (['subtitle', 'scroll', 'combo', 'autopack', 'advent'].includes(resTab)) {
         updateActiveEd({
           subtitleCode: id,
           subtitleName: name,
+          subtitleItem: item,
           subtitleStyle: imported.style || (item.style as Record<string, unknown>) || {},
         });
+        showToast(`已选用字幕 ${id}`);
       } else if (resTab === 'border') {
         updateActiveEd({ borderCode: id, borderName: name, borderUrl: imported.localUrl });
       } else if (resTab === 'particle') {
         updateActiveEd({ particleCode: id, particleName: name, particleUrl: imported.localUrl });
-      } else if (resTab === 'animation') {
-        updateActiveEd({ animationCode: id, animationName: name, animationUrl: imported.localUrl });
+      } else if (resTab === 'animation' && imported.localUrl) {
+        const existingLayers = activeEd.animationLayers ?? [];
+        if (existingLayers.length >= 20) {
+          return showToast('单版最多叠加 20 个动画元素');
+        }
+        const newLayer: StudioAnimationLayer = {
+          id: `layer-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+          code: id,
+          name,
+          url: imported.localUrl,
+          x: 50 + ((existingLayers.length % 3) - 1) * 14,
+          y: 34 + (Math.floor(existingLayers.length / 3) % 3) * 10,
+          scale: 100,
+          motion: { ...DEFAULT_MOTION },
+        };
+        const nextLayers = [...existingLayers, newLayer];
+        updateActiveEd({
+          animationCode: id,
+          animationName: name,
+          animationUrl: imported.localUrl,
+          animationLayers: nextLayers,
+        });
+        setActiveLayerId(newLayer.id);
+        showToast(`已添加元素 ${id} (${nextLayers.length}/20)`);
       }
-      if (!openModal) showToast(`已应用 ${id} 到 ${activeEd.name}`);
+      if (!openModal && resTab !== 'animation') showToast(`已应用 ${id} 到 ${activeEd.name}`);
     } catch (err) {
       showToast(err instanceof Error ? err.message : '应用资源失败');
     }
@@ -424,60 +639,157 @@ export function FactoryStudioTab({
     }
   };
 
+  const pathDraftRef = useRef<Array<{ dx: number; dy: number }>>([]);
+
   const handlePointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (!dragMode || !previewBoxRef.current) return;
     const rect = previewBoxRef.current.getBoundingClientRect();
-    const x = Math.max(8, Math.min(92, Math.round(((e.clientX - rect.left) / rect.width) * 100)));
-    const y = Math.max(8, Math.min(92, Math.round(((e.clientY - rect.top) / rect.height) * 100)));
-    if (dragMode === 'sub') {
+    const x = Math.max(5, Math.min(95, Math.round(((e.clientX - rect.left) / rect.width) * 100)));
+    const y = Math.max(5, Math.min(95, Math.round(((e.clientY - rect.top) / rect.height) * 100)));
+    const curVid = activeEd.videoLayout ?? { x: 50, y: 50, wPct: 100, hPct: 100 };
+
+    if (dragMode === 'video') {
+      updateActiveEd({ videoLayout: { ...curVid, x, y } });
+    } else if (dragMode === 'video-w') {
+      const dx = e.clientX - dragOriginRef.current.clientX;
+      const wPct = Math.max(30, Math.min(220, Math.round((dragOriginRef.current.wPct ?? 100) + (dx / rect.width) * 200)));
+      updateActiveEd({ videoLayout: { ...curVid, wPct } });
+    } else if (dragMode === 'video-h') {
+      const dy = e.clientY - dragOriginRef.current.clientY;
+      const hPct = Math.max(30, Math.min(220, Math.round((dragOriginRef.current.hPct ?? 100) + (dy / rect.height) * 200)));
+      updateActiveEd({ videoLayout: { ...curVid, hPct } });
+    } else if (dragMode === 'video-scale') {
+      const delta = e.clientX - dragOriginRef.current.clientX + (e.clientY - dragOriginRef.current.clientY);
+      const factor = Math.max(30, Math.min(220, Math.round(dragOriginRef.current.scale + delta * 0.5)));
+      updateActiveEd({ videoLayout: { ...curVid, wPct: factor, hPct: factor } });
+    } else if (dragMode === 'wm') {
+      setWatermark((w) => ({ ...w, xPct: x, yPct: y }));
+    } else if (dragMode === 'sub') {
       updateActiveEd({ subtitlePos: { ...activeEd.subtitlePos, x, y } });
     } else if (dragMode === 'anim') {
-      const cur = activeEd.animationPos ?? { x: 50, y: 34, scale: 100 };
-      updateActiveEd({ animationPos: { ...cur, x, y } });
+      const layers = activeEd.animationLayers ?? [];
+      const targetLayer = layers.find((l) => l.id === activeLayerId) || layers[0];
+      if (targetLayer) {
+        if (e.shiftKey) {
+          const dx = Math.round(x - targetLayer.x);
+          const dy = Math.round(y - targetLayer.y);
+          pathDraftRef.current = [...pathDraftRef.current.slice(-39), { dx, dy }];
+        } else {
+          const nextLayers = layers.map((l) => (l.id === targetLayer.id ? { ...l, x, y } : l));
+          updateActiveEd({ animationLayers: nextLayers });
+        }
+      } else {
+        const cur = activeEd.animationPos ?? { x: 50, y: 34, scale: 100 };
+        updateActiveEd({ animationPos: { ...cur, x, y } });
+      }
     } else if (dragMode === 'sub-resize') {
       const delta = e.clientX - dragOriginRef.current.clientX + (e.clientY - dragOriginRef.current.clientY);
       const nextScale = Math.max(50, Math.min(200, Math.round(dragOriginRef.current.scale + delta * 0.5)));
       updateActiveEd({ subtitlePos: { ...activeEd.subtitlePos, scale: nextScale } });
     } else if (dragMode === 'anim-resize') {
-      const cur = activeEd.animationPos ?? { x: 50, y: 34, scale: 100 };
       const delta = e.clientX - dragOriginRef.current.clientX + (e.clientY - dragOriginRef.current.clientY);
       const nextScale = Math.max(30, Math.min(240, Math.round(dragOriginRef.current.scale + delta * 0.6)));
-      updateActiveEd({ animationPos: { ...cur, scale: nextScale } });
+      const layers = activeEd.animationLayers ?? [];
+      const targetLayer = layers.find((l) => l.id === activeLayerId) || layers[0];
+      if (targetLayer) {
+        const nextLayers = layers.map((l) => (l.id === targetLayer.id ? { ...l, scale: nextScale } : l));
+        updateActiveEd({ animationLayers: nextLayers });
+      } else {
+        const cur = activeEd.animationPos ?? { x: 50, y: 34, scale: 100 };
+        updateActiveEd({ animationPos: { ...cur, scale: nextScale } });
+      }
     }
   };
 
-  const handleBatchExportEditions = async () => {
-    const valid = editions.filter((e) => e.videoUrl);
-    if (valid.length === 0) return showToast('请先为至少 1 个版本选择视频');
+  const finishPointerDrag = () => {
+    if (dragMode === 'anim' && pathDraftRef.current.length >= 2) {
+      const layers = activeEd.animationLayers ?? [];
+      const targetLayer = layers.find((l) => l.id === activeLayerId) || layers[0];
+      if (targetLayer) {
+        const pts = [...pathDraftRef.current, { dx: 0, dy: 0 }];
+        const nextLayers = layers.map((l) =>
+          l.id === targetLayer.id
+            ? {
+                ...l,
+                motion: {
+                  ...l.motion,
+                  kind: 'path' as const,
+                  durationSec: l.motion?.durationSec || 1.0,
+                  delaySec: l.motion?.delaySec || 0,
+                  points: pts,
+                },
+              }
+            : l
+        );
+        updateActiveEd({ animationLayers: nextLayers });
+        showToast(`已为「${targetLayer.code}」录制自定义入场路径 (${pts.length} 点)`);
+      }
+    }
+    pathDraftRef.current = [];
+    setDragMode(null);
+  };
+
+  const exportEditionsList = async (targets: StudioEdition[], transparentWebm = false) => {
+    const valid = transparentWebm ? targets : targets.filter((e) => e.videoUrl);
+    if (valid.length === 0) return showToast('请先为目标版本选择视频素材');
     setExporting(true);
     try {
       let okCount = 0;
       for (const ed of valid) {
         const overlayUrls = [ed.borderUrl, ed.particleUrl].filter((u): u is string => Boolean(u));
+        const anims =
+          ed.animationLayers && ed.animationLayers.length > 0
+            ? ed.animationLayers.map((l) => ({
+                url: l.url,
+                x: l.x,
+                y: l.y,
+                scale: l.scale,
+                motion: l.motion as unknown as Record<string, unknown>,
+              }))
+            : ed.animationUrl
+              ? [
+                  {
+                    url: ed.animationUrl,
+                    x: ed.animationPos?.x ?? 50,
+                    y: ed.animationPos?.y ?? 34,
+                    scale: ed.animationPos?.scale ?? 100,
+                  },
+                ]
+              : [];
         const res = await api.composeEdition({
           projectId,
-          editionName: ed.name,
-          videoUrl: ed.videoUrl!,
+          editionName: transparentWebm ? `${ed.name}-透明字幕底` : ed.name,
+          videoUrl: ed.videoUrl,
           audioUrl: ed.audioUrl,
           bgmUrl: ed.bgmUrl,
           scriptText: ed.scriptText,
           subtitleStyle: ed.subtitleStyle,
           subtitlePos: ed.subtitlePos,
           overlayUrls,
-          animationOverlay: ed.animationUrl
-            ? {
-                url: ed.animationUrl,
-                x: ed.animationPos?.x ?? 50,
-                y: ed.animationPos?.y ?? 34,
-                scale: ed.animationPos?.scale ?? 100,
-              }
-            : undefined,
+          animationOverlays: anims,
+          videoAdjust: ed.videoAdjust as unknown as Record<string, number> | undefined,
+          videoLayout: ed.videoLayout,
+          videoCrop: ed.videoCrop,
+          watermark: watermark.text.trim() ? (watermark as unknown as Record<string, unknown>) : undefined,
+          transparentWebm,
         });
-        setEditions((prev) => prev.map((x) => (x.id === ed.id ? { ...x, exportedUrl: res.outputUrl } : x)));
+        setEditions((prev) =>
+          prev.map((x) =>
+            x.id === ed.id
+              ? transparentWebm
+                ? { ...x, exportedWebmUrl: res.outputUrl }
+                : { ...x, exportedUrl: res.outputUrl }
+              : x
+          )
+        );
         okCount++;
       }
       onReloadProject();
-      showToast(`批量导出完成：已生成 ${okCount} 版 MP4！`);
+      showToast(
+        transparentWebm
+          ? `已导出 ${okCount} 版透明 WebM（可直接在 Canva 中叠加）！`
+          : `导出完成：已生成 ${okCount} 版 MP4！`
+      );
     } catch (err) {
       showToast(err instanceof Error ? err.message : '导出失败');
     } finally {
@@ -505,65 +817,120 @@ export function FactoryStudioTab({
     showToast(`已新增 ${nextEd.name}`);
   };
 
+  const selectedExportCount = editions.filter((e) => e.selectedForExport).length;
+
   return (
-    <div className="flex h-full flex-col gap-3 overflow-hidden">
-      {/* Top Studio Header Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-zinc-800 bg-zinc-900/70 px-4 py-2.5 text-xs">
-        <div className="flex flex-wrap items-center gap-2">
+    <div className="flex h-full flex-col gap-2 overflow-hidden">
+      {/* Top Studio Header Bar (Compact) */}
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-zinc-800 bg-zinc-900/70 px-3 py-1.5 text-xs">
+        <div className="flex flex-wrap items-center gap-1.5">
           <span className="font-semibold text-zinc-100">制作框 {editions.length} 版</span>
           <button
             type="button"
             onClick={addNewEdition}
-            className="inline-flex items-center gap-1 rounded-xl bg-emerald-600 px-3 py-1 font-semibold text-white hover:bg-emerald-500"
+            className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-500"
           >
-            <Plus className="h-3.5 w-3.5" /> 新增制作框
+            <Plus className="h-3 w-3" /> 新增制作框
           </button>
-          <button type="button" onClick={onTriggerVideoUpload} className="inline-flex items-center gap-1 rounded-xl border border-zinc-700 bg-zinc-950 px-2.5 py-1 hover:bg-zinc-800">
-            <Plus className="h-3.5 w-3.5 text-violet-400" /> 加视频
+          <button type="button" onClick={onTriggerVideoUpload} className="inline-flex items-center gap-1 rounded-lg border border-zinc-700 bg-zinc-950 px-2 py-1 text-[11px] hover:bg-zinc-800">
+            <Plus className="h-3 w-3 text-violet-400" /> 加视频
           </button>
-          <button type="button" onClick={onOpenTextImport} className="inline-flex items-center gap-1 rounded-xl border border-zinc-700 bg-zinc-950 px-2.5 py-1 hover:bg-zinc-800">
-            <Plus className="h-3.5 w-3.5 text-sky-400" /> 加文案
+          <button type="button" onClick={onOpenTextImport} className="inline-flex items-center gap-1 rounded-lg border border-zinc-700 bg-zinc-950 px-2 py-1 text-[11px] hover:bg-zinc-800">
+            <Plus className="h-3 w-3 text-sky-400" /> 加文案
           </button>
-          <button type="button" onClick={onTriggerAudioUpload} className="inline-flex items-center gap-1 rounded-xl border border-zinc-700 bg-zinc-950 px-2.5 py-1 hover:bg-zinc-800">
-            <Plus className="h-3.5 w-3.5 text-amber-400" /> 加配音
+          <button type="button" onClick={onTriggerAudioUpload} className="inline-flex items-center gap-1 rounded-lg border border-zinc-700 bg-zinc-950 px-2 py-1 text-[11px] hover:bg-zinc-800">
+            <Plus className="h-3 w-3 text-amber-400" /> 加配音
+          </button>
+          <button
+            type="button"
+            onClick={() => setWatermarkModalOpen(true)}
+            className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] ${
+              watermark.text.trim()
+                ? 'border-emerald-500/50 bg-emerald-600/20 text-emerald-200'
+                : 'border-zinc-700 bg-zinc-950 hover:bg-zinc-800'
+            }`}
+          >
+            <Stamp className="h-3 w-3 text-emerald-400" /> + 加水印{watermark.text.trim() ? ' (已开)' : ''}
           </button>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
           {activeEd.exportedUrl && (
-            <a href={activeEd.exportedUrl} download={`${activeEd.name}.mp4`} className="inline-flex items-center gap-1 rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-3 py-1.5 text-emerald-300">
-              <Download className="h-3.5 w-3.5" /> 下载当前版 MP4
+            <a href={activeEd.exportedUrl} download={`${activeEd.name}.mp4`} className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-1 text-[11px] text-emerald-300">
+              <Download className="h-3 w-3" /> 下载当前 MP4
+            </a>
+          )}
+          {activeEd.exportedWebmUrl && (
+            <a href={activeEd.exportedWebmUrl} download={`${activeEd.name}-透明字幕底.webm`} className="inline-flex items-center gap-1 rounded-lg border border-sky-500/40 bg-sky-500/15 px-2.5 py-1 text-[11px] text-sky-300">
+              <Download className="h-3 w-3" /> 下载透明 WebM
             </a>
           )}
           <button
             type="button"
             disabled={exporting}
-            onClick={handleBatchExportEditions}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-amber-600 px-4 py-1.5 font-semibold text-white hover:bg-amber-500 disabled:opacity-50"
+            onClick={() => exportEditionsList([activeEd], false)}
+            className="inline-flex items-center gap-1 rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1 text-[11px] font-medium text-zinc-100 hover:bg-zinc-800 disabled:opacity-50"
           >
-            {exporting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}
-            {exporting ? 'FFmpeg 合成中...' : `批量导出 MP4 (${editions.length} 版)`}
+            <Download className="h-3 w-3 text-sky-400" /> 单独导出
+          </button>
+          <button
+            type="button"
+            disabled={exporting || selectedExportCount === 0}
+            onClick={() => exportEditionsList(editions.filter((e) => e.selectedForExport), false)}
+            className="inline-flex items-center gap-1 rounded-lg border border-violet-500/40 bg-violet-600/20 px-2.5 py-1 text-[11px] font-medium text-violet-200 hover:bg-violet-600/30 disabled:opacity-40"
+          >
+            <Download className="h-3 w-3" /> 自选导出 ({selectedExportCount})
+          </button>
+          <button
+            type="button"
+            disabled={exporting}
+            onClick={() => exportEditionsList([activeEd], true)}
+            className="inline-flex items-center gap-1 rounded-lg border border-sky-500/40 bg-sky-600/20 px-2.5 py-1 text-[11px] font-medium text-sky-200 hover:bg-sky-600/30 disabled:opacity-40"
+            title="仅导出透明底字幕与特效 WebM（无背景视频），可直接拖入 Canva 叠加"
+          >
+            透明字幕底 WebM
+          </button>
+          <button
+            type="button"
+            disabled={exporting}
+            onClick={() => exportEditionsList(editions, false)}
+            className="inline-flex items-center gap-1 rounded-lg bg-amber-600 px-3 py-1 text-[11px] font-semibold text-white hover:bg-amber-500 disabled:opacity-50"
+          >
+            {exporting ? <Loader2 className="h-3 w-3 animate-spin" /> : <Download className="h-3 w-3" />}
+            {exporting ? '合成中...' : `批量导出 (${editions.length})`}
           </button>
         </div>
       </div>
 
       {/* Main Split */}
-      <div className="flex flex-1 gap-4 overflow-hidden">
+      <div className="flex flex-1 gap-3 overflow-hidden">
         {/* Left Preview Column */}
-        <div className="flex w-72 xl:w-80 shrink-0 flex-col gap-2.5 overflow-y-auto rounded-2xl border border-zinc-800 bg-zinc-900/60 p-3 text-xs">
+        <div className="flex w-[340px] xl:w-[375px] shrink-0 flex-col gap-1.5 overflow-y-auto rounded-2xl border border-zinc-800 bg-zinc-900/60 p-2.5 text-xs">
           <div className="flex items-center justify-between gap-1">
             <div className="flex flex-wrap gap-1">
               {editions.map((ed) => (
-                <button
+                <div
                   key={ed.id}
-                  type="button"
-                  onClick={() => setActiveEdId(ed.id)}
-                  className={`rounded-lg px-2 py-1 text-[11px] font-medium ${
+                  className={`inline-flex items-center gap-1 rounded-lg px-1.5 py-0.5 text-[11px] font-medium ${
                     ed.id === activeEd.id ? 'bg-amber-600 text-white' : 'bg-zinc-950 text-zinc-400 hover:text-zinc-200'
                   }`}
                 >
-                  {ed.name}
-                </button>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(ed.selectedForExport)}
+                    onChange={(e) => {
+                      e.stopPropagation();
+                      setEditions((prev) =>
+                        prev.map((x) => (x.id === ed.id ? { ...x, selectedForExport: !x.selectedForExport } : x))
+                      );
+                    }}
+                    title="勾选参与「自选导出」"
+                    className="h-3 w-3 accent-violet-500 cursor-pointer"
+                  />
+                  <button type="button" onClick={() => setActiveEdId(ed.id)}>
+                    {ed.name}
+                  </button>
+                </div>
               ))}
             </div>
             <div className="flex gap-1">
@@ -571,11 +938,11 @@ export function FactoryStudioTab({
                 type="button"
                 onClick={() => {
                   const nextId = `ed-${Date.now()}`;
-                  const dup: StudioEdition = { ...structuredClone(activeEd), id: nextId, name: `第 ${editions.length + 1} 版`, exportedUrl: undefined };
+                  const dup: StudioEdition = { ...structuredClone(activeEd), id: nextId, name: `第 ${editions.length + 1} 版`, exportedUrl: undefined, exportedWebmUrl: undefined };
                   setEditions((p) => [...p, dup]);
                   setActiveEdId(nextId);
                 }}
-                className="rounded-lg border border-zinc-700 px-2 py-1 text-[11px] hover:bg-zinc-800"
+                className="rounded-lg border border-zinc-700 px-2 py-0.5 text-[11px] hover:bg-zinc-800"
               >
                 复制
               </button>
@@ -587,7 +954,7 @@ export function FactoryStudioTab({
                     setEditions(rest);
                     setActiveEdId(rest[0].id);
                   }}
-                  className="rounded-lg border border-zinc-700 px-2 py-1 text-[11px] text-rose-400 hover:bg-zinc-800"
+                  className="rounded-lg border border-zinc-700 px-2 py-0.5 text-[11px] text-rose-400 hover:bg-zinc-800"
                 >
                   删除
                 </button>
@@ -599,21 +966,94 @@ export function FactoryStudioTab({
           <div
             ref={previewBoxRef}
             onPointerMove={handlePointerMove}
-            onPointerUp={() => setDragMode(null)}
-            onPointerLeave={() => setDragMode(null)}
-            className="relative aspect-[9/16] w-full shrink-0 overflow-hidden rounded-2xl border border-zinc-800 bg-zinc-950 select-none"
+            onPointerUp={finishPointerDrag}
+            onPointerLeave={finishPointerDrag}
+            onPointerDown={() => {
+              if (activeLayerMode === 'video' && activeEd.videoUrl) {
+                setDragMode('video');
+              }
+            }}
+            className="relative aspect-[9/16] w-full max-w-[265px] xl:max-w-[290px] mx-auto shrink-0 overflow-hidden rounded-2xl border border-zinc-800 bg-zinc-950 select-none"
           >
-            {activeEd.videoUrl ? (
-              <video
-                ref={videoRef}
-                src={activeEd.videoUrl}
-                loop
-                muted={Boolean(activeEd.audioUrl)}
-                onTimeUpdate={() => setCurrentTime(videoRef.current?.currentTime || 0)}
-                onLoadedMetadata={() => setDuration(videoRef.current?.duration || 0)}
-                className="h-full w-full object-cover"
-              />
-            ) : (
+            {activeEd.videoUrl ? (() => {
+              const vl = activeEd.videoLayout ?? { x: 50, y: 50, wPct: 100, hPct: 100 };
+              const isVidActive = activeLayerMode === 'video';
+              return (
+                <div
+                  onPointerDown={(e) => {
+                    if (activeLayerMode === 'video') {
+                      e.stopPropagation();
+                      setDragMode('video');
+                    }
+                  }}
+                  style={{
+                    left: `${vl.x}%`,
+                    top: `${vl.y}%`,
+                    width: `${vl.wPct}%`,
+                    height: `${vl.hPct}%`,
+                    transform: 'translate(-50%, -50%)',
+                  }}
+                  className={`absolute ${isVidActive ? 'cursor-move ring-2 ring-amber-400/80 border border-dashed border-amber-400' : ''}`}
+                >
+                  <video
+                    ref={videoRef}
+                    src={activeEd.videoUrl}
+                    loop
+                    muted={Boolean(activeEd.audioUrl)}
+                    onTimeUpdate={() => setCurrentTime(videoRef.current?.currentTime || 0)}
+                    onLoadedMetadata={() => {
+                      const v = videoRef.current;
+                      if (!v) return;
+                      setDuration(v.duration || 0);
+                      if (v.videoWidth && v.videoHeight) {
+                        updateActiveEd({ videoDims: { width: v.videoWidth, height: v.videoHeight } });
+                      }
+                    }}
+                    style={{
+                      filter: videoAdjustToCssFilter(activeEd.videoAdjust) || undefined,
+                      objectPosition: `${activeEd.videoCrop?.xPct ?? 50}% 50%`,
+                      transform: activeEd.videoCrop?.zoom && activeEd.videoCrop.zoom > 1 ? `scale(${activeEd.videoCrop.zoom})` : undefined,
+                    }}
+                    className="pointer-events-none h-full w-full object-cover"
+                  />
+                  {isVidActive && (
+                    <>
+                      <div
+                        onPointerDown={(e) => {
+                          e.stopPropagation();
+                          dragOriginRef.current = { clientX: e.clientX, clientY: e.clientY, scale: 100, wPct: vl.wPct };
+                          setDragMode('video-w');
+                        }}
+                        title="左右拖动调视频宽度"
+                        className="absolute right-1 top-1/2 -translate-y-1/2 z-20 flex h-6 w-6 cursor-ew-resize items-center justify-center rounded-full border border-white/80 bg-amber-600 text-[10px] font-bold text-white shadow"
+                      >
+                        ↔
+                      </div>
+                      <div
+                        onPointerDown={(e) => {
+                          e.stopPropagation();
+                          dragOriginRef.current = { clientX: e.clientX, clientY: e.clientY, scale: 100, hPct: vl.hPct };
+                          setDragMode('video-h');
+                        }}
+                        title="上下拖动调视频高度"
+                        className="absolute bottom-10 left-1/2 -translate-x-1/2 z-20 flex h-6 w-6 cursor-ns-resize items-center justify-center rounded-full border border-white/80 bg-amber-600 text-[10px] font-bold text-white shadow"
+                      >
+                        ↕
+                      </div>
+                      <div
+                        onPointerDown={(e) => {
+                          e.stopPropagation();
+                          dragOriginRef.current = { clientX: e.clientX, clientY: e.clientY, scale: Math.round((vl.wPct + vl.hPct) / 2) };
+                          setDragMode('video-scale');
+                        }}
+                        title="等比放大缩小视频"
+                        className="absolute bottom-10 right-2 z-20 h-4 w-4 cursor-nwse-resize rounded-full border border-white bg-amber-500 shadow"
+                      />
+                    </>
+                  )}
+                </div>
+              );
+            })() : (
               <div className="flex h-full items-center justify-center text-zinc-500">请从右侧选择视频素材</div>
             )}
 
@@ -631,64 +1071,207 @@ export function FactoryStudioTab({
                 <img src={activeEd.particleUrl} alt="particle" className="pointer-events-none absolute inset-0 h-full w-full object-cover opacity-75 mix-blend-screen" />
               )
             )}
-            {activeEd.animationUrl && (() => {
-              const animPos = activeEd.animationPos ?? { x: 50, y: 34, scale: 100 };
+
+            {/* Multi-element Animated Overlays (up to 20) */}
+            {(activeEd.animationLayers && activeEd.animationLayers.length > 0
+              ? activeEd.animationLayers
+              : activeEd.animationUrl
+                ? [
+                    {
+                      id: 'legacy-anim',
+                      code: activeEd.animationCode || 'anim',
+                      name: activeEd.animationName || 'anim',
+                      url: activeEd.animationUrl,
+                      x: activeEd.animationPos?.x ?? 50,
+                      y: activeEd.animationPos?.y ?? 34,
+                      scale: activeEd.animationPos?.scale ?? 100,
+                      motion: DEFAULT_MOTION,
+                    },
+                  ]
+                : []
+            ).map((layer) => {
+              const ms = motionAt(layer.motion, currentTime, { x: layer.x, y: layer.y });
+              const isActiveLayer = activeLayerMode === 'element' && (layer.id === activeLayerId || !activeLayerId);
               return (
-                <div
-                  onPointerDown={(e) => {
-                    e.stopPropagation();
-                    setDragMode('anim');
-                  }}
-                  onWheel={(e) => {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    const nextScale = Math.max(30, Math.min(240, animPos.scale + (e.deltaY < 0 ? 8 : -8)));
-                    updateActiveEd({ animationPos: { ...animPos, scale: nextScale } });
-                  }}
-                  style={{
-                    left: `${animPos.x}%`,
-                    top: `${animPos.y}%`,
-                    transform: `translate(-50%, -50%) scale(${animPos.scale / 100})`,
-                  }}
-                  title="拖动调整动画元素位置，拖动右下角或滚轮放大缩小"
-                  className="group/anim absolute z-10 h-32 w-32 cursor-move rounded-xl border border-dashed border-sky-400/70 p-1 hover:border-sky-300"
-                >
-                  {activeEd.animationUrl.endsWith('.webm') ? (
-                    <video src={activeEd.animationUrl} autoPlay loop muted playsInline className="pointer-events-none h-full w-full object-contain" />
-                  ) : (
-                    <img src={activeEd.animationUrl} alt="anim" className="pointer-events-none h-full w-full object-contain" />
+                <div key={layer.id}>
+                  {isActiveLayer && layer.motion?.kind === 'path' && layer.motion.points && layer.motion.points.length >= 2 && (
+                    <svg className="pointer-events-none absolute inset-0 z-10 h-full w-full" viewBox="0 0 100 100" preserveAspectRatio="none">
+                      <polyline
+                        fill="none"
+                        stroke="#38bdf8"
+                        strokeWidth="0.7"
+                        strokeDasharray="1.5 1.5"
+                        points={layer.motion.points.map((p) => `${layer.x + p.dx},${layer.y + p.dy}`).join(' ')}
+                      />
+                    </svg>
                   )}
                   <div
                     onPointerDown={(e) => {
                       e.stopPropagation();
-                      dragOriginRef.current = { clientX: e.clientX, clientY: e.clientY, scale: animPos.scale };
-                      setDragMode('anim-resize');
+                      setActiveLayerMode('element');
+                      setActiveLayerId(layer.id);
+                      pathDraftRef.current = [];
+                      setDragMode('anim');
                     }}
-                    title="拖动右下角放大/缩小动画元素"
-                    className="absolute -bottom-1.5 -right-1.5 h-3.5 w-3.5 cursor-nwse-resize rounded-sm border border-zinc-950 bg-sky-400 shadow"
-                  />
+                    onWheel={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      const nextScale = Math.max(30, Math.min(240, layer.scale + (e.deltaY < 0 ? 8 : -8)));
+                      const nextLayers = (activeEd.animationLayers ?? []).map((l) =>
+                        l.id === layer.id ? { ...l, scale: nextScale } : l
+                      );
+                      updateActiveEd({ animationLayers: nextLayers });
+                    }}
+                    style={{
+                      left: `${layer.x + ms.dxPct}%`,
+                      top: `${layer.y + ms.dyPct}%`,
+                      opacity: ms.opacity,
+                      transform: `translate(-50%, -50%) scale(${(layer.scale / 100) * ms.scaleMul})`,
+                    }}
+                    title="点击拖动调整位置；按住 Shift+拖动录制自定义飞入路径；滚轮缩放"
+                    className={`group/anim absolute h-28 w-28 cursor-move rounded-xl p-1 ${
+                      activeLayerMode === 'element' ? 'z-20' : 'z-10'
+                    } ${
+                      isActiveLayer ? 'border border-dashed border-sky-300 ring-1 ring-sky-400/60' : 'border border-transparent hover:border-sky-400/50'
+                    }`}
+                  >
+                    {layer.url.endsWith('.webm') ? (
+                      <video src={layer.url} autoPlay loop muted playsInline className="pointer-events-none h-full w-full object-contain" />
+                    ) : (
+                      <img src={layer.url} alt={layer.name} className="pointer-events-none h-full w-full object-contain" />
+                    )}
+                    {isActiveLayer && (
+                      <div
+                        onPointerDown={(e) => {
+                          e.stopPropagation();
+                          setActiveLayerMode('element');
+                          setActiveLayerId(layer.id);
+                          dragOriginRef.current = { clientX: e.clientX, clientY: e.clientY, scale: layer.scale };
+                          setDragMode('anim-resize');
+                        }}
+                        title="拖动右下角放大/缩小"
+                        className="absolute -bottom-1.5 -right-1.5 h-3.5 w-3.5 cursor-nwse-resize rounded-sm border border-zinc-950 bg-sky-400 shadow"
+                      />
+                    )}
+                  </div>
                 </div>
               );
-            })()}
+            })}
 
-            {/* Top HUD */}
-            <div className="absolute left-2 right-2 top-2 z-20 flex items-center justify-between gap-1">
-              <button
-                type="button"
-                onClick={() => updateActiveEd({ subtitlePos: { x: 50, y: 68, scale: 100 }, animationPos: { x: 50, y: 34, scale: 100 } })}
-                className="inline-flex items-center gap-1 rounded-md bg-black/70 px-2 py-0.5 text-[10px] text-zinc-200 hover:bg-black"
+            {/* Live Global Watermark */}
+            {watermark.text.trim() && (
+              <div
+                onPointerDown={(e) => {
+                  e.stopPropagation();
+                  setActiveLayerMode('watermark');
+                  setDragMode('wm');
+                }}
+                style={{
+                  left: `${watermark.xPct}%`,
+                  top: `${watermark.yPct}%`,
+                  transform: 'translate(-50%, -50%)',
+                  fontFamily: watermark.fontFamily,
+                  fontSize: `${Math.round(13 * (watermark.scalePct / 100))}px`,
+                  opacity: watermark.opacityPct / 100,
+                  color: watermark.color,
+                  textShadow: watermark.strokeEnabled
+                    ? `0 0 ${watermark.strokeWidth}px ${watermark.strokeColor}, 1px 1px 0 ${watermark.strokeColor}, -1px -1px 0 ${watermark.strokeColor}`
+                    : undefined,
+                }}
+                className={`absolute cursor-move whitespace-nowrap font-bold px-1.5 py-0.5 rounded ${
+                  activeLayerMode === 'watermark' ? 'z-20 border border-dashed border-emerald-400' : 'z-15'
+                }`}
               >
-                <RotateCcw className="h-2.5 w-2.5" /> 重置
-              </button>
-              <span className="rounded-md bg-black/70 px-2 py-0.5 text-[10px] text-zinc-200">
-                字幕 {activeEd.subtitlePos.scale}%{activeEd.animationUrl ? ` · 元素 ${(activeEd.animationPos ?? { scale: 100 }).scale}%` : ''}
-              </span>
+                {watermark.text}
+              </div>
+            )}
+
+            {/* Top HUD: 视频 / 字幕 / 元素 / 水印 Switcher + Coordinates + Reset */}
+            <div className="pointer-events-none absolute left-2 right-2 top-2 z-30 flex flex-col gap-1">
+              <div className="flex items-center justify-between gap-1">
+                <div className="pointer-events-auto flex items-center gap-1 rounded-full bg-black/75 p-0.5">
+                  {([
+                    { id: 'video', label: '视频' },
+                    { id: 'subtitle', label: '字幕' },
+                    { id: 'element', label: '元素' },
+                    ...(watermark.text.trim() ? [{ id: 'watermark', label: '水印' }] : []),
+                  ] as Array<{ id: typeof activeLayerMode; label: string }>).map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setActiveLayerMode(m.id);
+                      }}
+                      className={`rounded-full px-2 py-0.5 text-[10px] font-semibold transition ${
+                        activeLayerMode === m.id ? 'bg-amber-600 text-white' : 'text-zinc-300 hover:text-white'
+                      }`}
+                    >
+                      {m.label}
+                    </button>
+                  ))}
+                </div>
+                <span className="rounded-full bg-black/75 px-2 py-0.5 text-[10px] text-zinc-200 font-mono">
+                  {activeLayerMode === 'video' && (() => {
+                    const vl = activeEd.videoLayout ?? { x: 50, y: 50, wPct: 100, hPct: 100 };
+                    return `x=${vl.x}% y=${vl.y}% 宽${vl.wPct}% 高${vl.hPct}%`;
+                  })()}
+                  {activeLayerMode === 'subtitle' && `x=${activeEd.subtitlePos.x}% y=${activeEd.subtitlePos.y}% ${activeEd.subtitlePos.scale}%`}
+                  {activeLayerMode === 'element' && (() => {
+                    const l = (activeEd.animationLayers || []).find((x) => x.id === activeLayerId) || activeEd.animationLayers?.[0];
+                    return l ? `x=${l.x}% y=${l.y}% ${l.scale}%` : '未加元素';
+                  })()}
+                  {activeLayerMode === 'watermark' && `x=${watermark.xPct}% y=${watermark.yPct}%`}
+                </span>
+              </div>
+              <div className="flex items-center justify-between">
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (activeLayerMode === 'video') {
+                      updateActiveEd({ videoLayout: { x: 50, y: 50, wPct: 100, hPct: 100 } });
+                    } else {
+                      updateActiveEd({
+                        subtitlePos: { x: 50, y: 68, scale: 100 },
+                        videoLayout: { x: 50, y: 50, wPct: 100, hPct: 100 },
+                      });
+                    }
+                  }}
+                  className="pointer-events-auto inline-flex items-center gap-1 rounded-full bg-black/75 px-2 py-0.5 text-[10px] text-zinc-200 hover:bg-black"
+                >
+                  <RotateCcw className="h-2.5 w-2.5" /> {activeLayerMode === 'video' ? '恢复自适应' : '重置'}
+                </button>
+              </div>
             </div>
 
-            {/* Draggable Live Rich Subtitle Overlay */}
+            {/* Full 9:16 Live 1:1 Subtitle Canvas (un-squashed) */}
+            {activeEd.subtitleItem && originKernelReady && (
+              <div
+                style={{
+                  transform: `translate(${activeEd.subtitlePos.x - 50}%, ${activeEd.subtitlePos.y - 68}%) scale(${activeEd.subtitlePos.scale / 100})`,
+                  transformOrigin: '50% 68%',
+                }}
+                className="pointer-events-none absolute inset-0 z-10"
+              >
+                <OriginSubtitleCanvas
+                  item={activeEd.subtitleItem}
+                  styleObj={activeEd.subtitleStyle}
+                  customText={(activeEd.scriptText || '').slice(0, 64)}
+                  timeSec={currentTime || 1.2}
+                  adjust={activeEd.subtitleStyle || null}
+                  width={360}
+                  height={640}
+                  className="h-full w-full pointer-events-none"
+                />
+              </div>
+            )}
+
+            {/* Draggable Live 1:1 Subtitle Handle */}
             <div
               onPointerDown={(e) => {
                 e.stopPropagation();
+                setActiveLayerMode('subtitle');
                 setDragMode('sub');
               }}
               onWheel={(e) => {
@@ -702,26 +1285,41 @@ export function FactoryStudioTab({
                 top: `${activeEd.subtitlePos.y}%`,
                 transform: `translate(-50%, -50%) scale(${activeEd.subtitlePos.scale / 100})`,
               }}
-              title="拖动调整字幕位置，拖动右下角或滚轮放大缩小"
-              className="absolute z-10 w-[86%] cursor-move rounded-lg border border-dashed border-amber-400/75 px-1.5 py-1 text-center"
+              title="点击拖动调整字幕位置，拖动右下角或滚轮放大缩小"
+              className={`absolute w-[86%] min-h-[64px] cursor-move rounded-lg px-1.5 py-1 text-center ${
+                activeLayerMode === 'subtitle' ? 'z-20 border border-dashed border-amber-400/90' : 'z-10 border border-transparent hover:border-amber-400/40'
+              }`}
             >
-              <RichSubtitlePreview
-                text={(activeEd.scriptText || '拖动此框可调整字幕位置').slice(0, 42)}
-                styleObj={activeEd.subtitleStyle}
-              />
-              <div
-                onPointerDown={(e) => {
-                  e.stopPropagation();
-                  dragOriginRef.current = { clientX: e.clientX, clientY: e.clientY, scale: activeEd.subtitlePos.scale };
-                  setDragMode('sub-resize');
-                }}
-                title="拖动右下角放大/缩小字幕"
-                className="absolute -bottom-1.5 -right-1.5 h-3.5 w-3.5 cursor-nwse-resize rounded-sm border border-zinc-950 bg-amber-400 shadow"
-              />
+              {activeLayerMode === 'subtitle' && (
+                <div className="mb-0.5 inline-block rounded bg-amber-600 px-1.5 py-0.2 text-[9px] font-semibold text-white">
+                  字幕 x={activeEd.subtitlePos.x}% · y={activeEd.subtitlePos.y}% · 大小 {activeEd.subtitlePos.scale}%
+                </div>
+              )}
+              {(!activeEd.subtitleItem || !originKernelReady) && (
+                <RichSubtitlePreview
+                  text={(activeEd.scriptText || '拖动此框可调整字幕位置').slice(0, 42)}
+                  styleObj={activeEd.subtitleStyle}
+                />
+              )}
+              {activeLayerMode === 'subtitle' && (
+                <div
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    setActiveLayerMode('subtitle');
+                    dragOriginRef.current = { clientX: e.clientX, clientY: e.clientY, scale: activeEd.subtitlePos.scale };
+                    setDragMode('sub-resize');
+                  }}
+                  title="拖动右下角放大/缩小字幕"
+                  className="absolute -bottom-1.5 -right-1.5 h-3.5 w-3.5 cursor-nwse-resize rounded-sm border border-zinc-950 bg-amber-400 shadow"
+                />
+              )}
             </div>
 
             {/* Bottom Playback Bar */}
-            <div className="absolute bottom-2 left-2 right-2 flex items-center gap-2 rounded-xl bg-black/75 px-2.5 py-1.5">
+            <div
+              onPointerDown={(e) => e.stopPropagation()}
+              className="absolute bottom-2 left-2 right-2 z-30 flex items-center gap-2 rounded-xl bg-black/75 px-2.5 py-1.5"
+            >
               <button type="button" onClick={togglePlay} className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-amber-600 text-white">
                 {playing ? <Pause className="h-3 w-3" /> : <Play className="h-3 w-3" />}
               </button>
@@ -735,15 +1333,109 @@ export function FactoryStudioTab({
             {activeEd.audioUrl && <audio ref={audioRef} src={activeEd.audioUrl} loop className="hidden" />}
           </div>
 
+          {/* Landscape Video Crop Card (横屏取景) */}
+          {activeEd.videoUrl && activeEd.videoDims && activeEd.videoDims.width > activeEd.videoDims.height && (() => {
+            const vd = activeEd.videoDims;
+            const vc = activeEd.videoCrop ?? { xPct: 50, zoom: 1 };
+            const frameWidthPct = Math.min(100, Math.max(18, ((vd.height * (9 / 16)) / vd.width) * (100 / vc.zoom)));
+            const leftEdgePct = (vc.xPct / 100) * (100 - frameWidthPct);
+            return (
+              <div className="rounded-xl border border-zinc-800 bg-zinc-950/90 p-2.5 space-y-2">
+                <div className="flex items-center justify-between gap-1">
+                  <div>
+                    <div className="text-[11px] font-semibold text-zinc-100">横屏取景</div>
+                    <div className="text-[10px] text-zinc-400">
+                      {vd.width}×{vd.height} · 拖框选左右范围，框内就是 9:16 主画面
+                    </div>
+                  </div>
+                  <div className="flex gap-1 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => updateActiveEd({ videoCrop: { ...vc, xPct: 50 } })}
+                      className="rounded-lg border border-zinc-700 bg-zinc-900 px-2 py-0.5 text-[10px] hover:bg-zinc-800"
+                    >
+                      居中
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => updateActiveEd({ videoCrop: { ...vc, zoom: 1 } })}
+                      className="rounded-lg border border-zinc-700 bg-zinc-900 px-2 py-0.5 text-[10px] hover:bg-zinc-800"
+                    >
+                      全高
+                    </button>
+                  </div>
+                </div>
+
+                {/* Landscape Frame + Orange 9:16 Crop Box */}
+                <div
+                  onPointerMove={(e) => {
+                    if (e.buttons !== 1) return;
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    const rel = Math.max(0, Math.min(100, Math.round(((e.clientX - rect.left) / rect.width) * 100)));
+                    updateActiveEd({ videoCrop: { ...vc, xPct: rel } });
+                  }}
+                  onPointerDown={(e) => {
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    const rel = Math.max(0, Math.min(100, Math.round(((e.clientX - rect.left) / rect.width) * 100)));
+                    updateActiveEd({ videoCrop: { ...vc, xPct: rel } });
+                  }}
+                  className="relative aspect-video w-full cursor-ew-resize overflow-hidden rounded-lg border border-zinc-800 bg-black select-none"
+                >
+                  <video src={activeEd.videoUrl} muted className="pointer-events-none h-full w-full object-cover opacity-45" />
+                  <div
+                    style={{ left: `${leftEdgePct}%`, width: `${frameWidthPct}%` }}
+                    className="pointer-events-none absolute top-0 bottom-0 overflow-hidden border-2 border-amber-500 shadow-[0_0_0_9999px_rgba(0,0,0,0.45)]"
+                  >
+                    <span className="absolute left-1/2 top-1 -translate-x-1/2 rounded-full bg-amber-600 px-1.5 py-0.5 text-[9px] font-bold text-white">
+                      9:16
+                    </span>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <label className="space-y-0.5">
+                    <div className="flex justify-between text-[10px] text-zinc-400">
+                      <span>左右位置</span>
+                      <span className="font-mono text-amber-400">{vc.xPct}%</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={100}
+                      value={vc.xPct}
+                      onChange={(e) => updateActiveEd({ videoCrop: { ...vc, xPct: Number(e.target.value) } })}
+                      className="w-full accent-amber-500"
+                    />
+                  </label>
+                  <label className="space-y-0.5">
+                    <div className="flex justify-between text-[10px] text-zinc-400">
+                      <span>取景缩放</span>
+                      <span className="font-mono text-amber-400">{vc.zoom === 1 ? '全高' : `${vc.zoom.toFixed(1)}x`}</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={1}
+                      max={2.2}
+                      step={0.1}
+                      value={vc.zoom}
+                      onChange={(e) => updateActiveEd({ videoCrop: { ...vc, zoom: Number(e.target.value) } })}
+                      className="w-full accent-amber-500"
+                    />
+                  </label>
+                </div>
+              </div>
+            );
+          })()}
+
           {/* 6 Quick Slot Cards */}
           <div className="grid grid-cols-3 gap-1.5">
             {[
               { tab: 'text_audio' as ResourceTab, label: '文案音频', val: activeEd.audioName || (activeEd.scriptText ? '已选文案' : '+ 选文案音频'), onClear: () => updateActiveEd({ audioId: undefined, audioName: undefined, audioUrl: undefined, scriptText: '' }) },
               { tab: 'video' as ResourceTab, label: '视频', val: activeEd.videoName || '+ 选视频', onClear: () => updateActiveEd({ videoId: undefined, videoName: undefined, videoUrl: undefined }) },
-              { tab: 'subtitle' as ResourceTab, label: '字幕效果', val: activeEd.subtitleCode || '+ 选字幕', onClear: () => updateActiveEd({ subtitleCode: undefined, subtitleName: undefined, subtitleStyle: undefined }) },
+              { tab: 'subtitle' as ResourceTab, label: '字幕效果', val: activeEd.subtitleCode || '+ 选字幕', onClear: () => updateActiveEd({ subtitleCode: undefined, subtitleName: undefined, subtitleItem: undefined, subtitleStyle: undefined }) },
               { tab: 'border' as ResourceTab, label: '动态边框', val: activeEd.borderCode || '+ 选边框', onClear: () => updateActiveEd({ borderCode: undefined, borderName: undefined, borderUrl: undefined }) },
               { tab: 'particle' as ResourceTab, label: '粒子特效', val: activeEd.particleCode || '+ 选粒子', onClear: () => updateActiveEd({ particleCode: undefined, particleName: undefined, particleUrl: undefined }) },
-              { tab: 'animation' as ResourceTab, label: '动画元素', val: activeEd.animationCode || '+ 选动画', onClear: () => updateActiveEd({ animationCode: undefined, animationName: undefined, animationUrl: undefined }) },
+              { tab: 'animation' as ResourceTab, label: '动画元素', val: (activeEd.animationLayers?.length ?? 0) > 0 ? `已加 ${activeEd.animationLayers?.length}/20` : (activeEd.animationCode || '+ 选动画'), onClear: () => updateActiveEd({ animationCode: undefined, animationName: undefined, animationUrl: undefined, animationLayers: [] }) },
             ].map((slot) => (
               <div
                 key={slot.tab}
@@ -770,6 +1462,326 @@ export function FactoryStudioTab({
                 <div className="mt-0.5 truncate text-[11px] font-medium text-zinc-200">{slot.val}</div>
               </div>
             ))}
+          </div>
+
+          {/* Collapsible Animation Elements & Entrance Motion Drawer */}
+          <div className="rounded-xl border border-zinc-800 bg-zinc-950/80 p-2 space-y-1.5">
+            <button
+              type="button"
+              onClick={() => setAnimDrawerOpen((o) => !o)}
+              className="flex w-full items-center justify-between text-[11px] font-semibold text-zinc-200"
+            >
+              <span>动画元素 ({activeEd.animationLayers?.length ?? 0}个)</span>
+              {animDrawerOpen ? <ChevronUp className="h-3.5 w-3.5 text-zinc-400" /> : <ChevronDown className="h-3.5 w-3.5 text-zinc-400" />}
+            </button>
+            {animDrawerOpen && (
+              <div className="space-y-1.5 pt-1">
+                {(activeEd.animationLayers ?? []).map((l, idx) => (
+                  <div
+                    key={l.id}
+                    onClick={() => {
+                      setActiveLayerId(l.id);
+                      setActiveLayerMode('element');
+                    }}
+                    className={`rounded-lg border p-1.5 text-[10px] cursor-pointer ${
+                      activeLayerId === l.id ? 'border-sky-500/70 bg-sky-500/10' : 'border-zinc-800 bg-zinc-900/70'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="font-medium text-zinc-100 truncate">{idx + 1}. {l.code} {l.name}</span>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          updateActiveEd({ animationLayers: (activeEd.animationLayers ?? []).filter((x) => x.id !== l.id) });
+                        }}
+                        className="text-zinc-500 hover:text-rose-400"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    </div>
+                    <div className="mt-1 flex items-center gap-1">
+                      <select
+                        value={l.motion.kind}
+                        onClick={(e) => e.stopPropagation()}
+                        onChange={(e) => {
+                          const kind = e.target.value as LayerMotion['kind'];
+                          updateActiveEd({
+                            animationLayers: (activeEd.animationLayers ?? []).map((x) =>
+                              x.id === l.id ? { ...x, motion: { ...x.motion, kind } } : x
+                            ),
+                          });
+                        }}
+                        className="flex-1 rounded border border-zinc-700 bg-zinc-950 px-1.5 py-0.5 text-[10px] text-zinc-200"
+                      >
+                        {MOTION_OPTIONS.map((o) => (
+                          <option key={o.kind} value={o.kind}>入场：{o.label}</option>
+                        ))}
+                      </select>
+                      <input
+                        type="number"
+                        min={0}
+                        max={15}
+                        step={0.5}
+                        value={l.motion.delaySec}
+                        onClick={(e) => e.stopPropagation()}
+                        onChange={(e) =>
+                          updateActiveEd({
+                            animationLayers: (activeEd.animationLayers ?? []).map((x) =>
+                              x.id === l.id ? { ...x, motion: { ...x.motion, delaySec: Number(e.target.value) } } : x
+                            ),
+                          })
+                        }
+                        title="延迟(秒)"
+                        className="w-11 rounded border border-zinc-700 bg-zinc-950 px-1 py-0.5 text-[10px] text-center"
+                      />
+                    </div>
+                  </div>
+                ))}
+                <button
+                  type="button"
+                  onClick={() => setResTab('animation')}
+                  className="w-full rounded-lg border border-dashed border-amber-500/40 py-1 text-[10px] font-medium text-amber-300 hover:bg-amber-500/10"
+                >
+                  + 再加一个动画元素
+                </button>
+              </div>
+            )}
+          </div>
+
+          {/* Entrance Motion Card for Selected Animation Element */}
+          {(() => {
+            const layers = activeEd.animationLayers ?? [];
+            if (layers.length === 0) return null;
+            const selIdx = Math.max(0, layers.findIndex((l) => l.id === activeLayerId));
+            const selLayer = layers[selIdx] || layers[0];
+            const mLabel = MOTION_OPTIONS.find((o) => o.kind === selLayer.motion.kind)?.label || '无动画';
+            const updateSelMotion = (patch: Partial<LayerMotion>) => {
+              const nextMotion = { ...selLayer.motion, ...patch };
+              updateActiveEd({
+                animationLayers: layers.map((x) => (x.id === selLayer.id ? { ...x, motion: nextMotion } : x)),
+              });
+              if (patch.kind && patch.kind !== 'none') {
+                triggerPreviewMotionOnce(nextMotion.durationSec, nextMotion.delaySec);
+              }
+            };
+            return (
+              <div className="rounded-xl border border-zinc-800 bg-zinc-950/90 p-2.5 space-y-2">
+                <button
+                  type="button"
+                  onClick={() => setMotionDrawerOpen((o) => !o)}
+                  className="flex w-full items-center justify-between gap-1 text-[11px]"
+                >
+                  <span className="font-semibold text-zinc-100 truncate">
+                    入场动画 · 第 {selIdx + 1} 个动画元素{' '}
+                    <span className="font-normal text-amber-400">{mLabel}</span>
+                  </span>
+                  <span className="inline-flex items-center gap-0.5 text-[10px] text-amber-400 shrink-0">
+                    {motionDrawerOpen ? '折叠' : '打开'}
+                    {motionDrawerOpen ? <ChevronUp className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
+                  </span>
+                </button>
+
+                {motionDrawerOpen && (
+                  <div className="space-y-2 pt-0.5">
+                    <select
+                      value={selLayer.motion.kind}
+                      onChange={(e) => updateSelMotion({ kind: e.target.value as LayerMotion['kind'] })}
+                      className="w-full rounded-xl border border-amber-500/60 bg-zinc-900 px-2.5 py-1.5 text-xs text-zinc-100"
+                    >
+                      {MOTION_OPTIONS.map((o) => (
+                        <option key={o.kind} value={o.kind}>
+                          {o.label}
+                        </option>
+                      ))}
+                    </select>
+
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between text-[10px] text-zinc-400">
+                        <span>速度（时长 {selLayer.motion.durationSec.toFixed(1)} 秒）</span>
+                        <span>快 ←→ 慢</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0.2}
+                        max={4}
+                        step={0.1}
+                        value={selLayer.motion.durationSec}
+                        onChange={(e) => updateSelMotion({ durationSec: Number(e.target.value) })}
+                        className="w-full accent-amber-500"
+                      />
+                    </div>
+
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between text-[10px] text-zinc-400">
+                        <span>延迟 {selLayer.motion.delaySec.toFixed(1)} 秒后入场</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={15}
+                        step={0.2}
+                        value={selLayer.motion.delaySec}
+                        onChange={(e) => updateSelMotion({ delaySec: Number(e.target.value) })}
+                        className="w-full accent-amber-500"
+                      />
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => triggerPreviewMotionOnce(selLayer.motion.durationSec, selLayer.motion.delaySec)}
+                      className="flex w-full items-center justify-center gap-1 rounded-xl bg-amber-600 py-1.5 text-[11px] font-semibold text-white hover:bg-amber-500"
+                    >
+                      <Play className="h-3 w-3" /> 预览入场（播一遍，停在最后位置）
+                    </button>
+
+                    <p className="text-[10px] leading-relaxed text-zinc-400">
+                      选好入场后预览框会自动播一遍，进入后停在最后位置、不循环；点上面按钮可重看；按住 Shift 拖动预览框里的这个元素可重画路径。
+                    </p>
+                  </div>
+                )}
+              </div>
+            );
+          })()}
+
+          {/* Quick Video Link Row (auto-reads on paste or Enter) */}
+          <div className="flex items-center gap-1">
+            <input
+              value={videoUrlInput}
+              onChange={(e) => setVideoUrlInput(e.target.value)}
+              onPaste={(e) => {
+                const pasted = e.clipboardData.getData('text').trim();
+                if (/^https?:\/\//i.test(pasted) || /pexels\.com|drive\.google\.com/i.test(pasted)) {
+                  setVideoUrlInput(pasted);
+                  setTimeout(() => {
+                    if (videoUrlBusy) return;
+                    setVideoUrlBusy(true);
+                    api
+                      .importFactoryVideoUrl(projectId, pasted)
+                      .then((res) => {
+                        setVideoUrlInput('');
+                        onReloadProject();
+                        if (res.item?.url) {
+                          const w = Number(res.item.width || 0);
+                          const h = Number(res.item.height || 0);
+                          updateActiveEd({
+                            videoId: String(res.item.id),
+                            videoName: String(res.item.original_name),
+                            videoUrl: String(res.item.url),
+                            videoDims: w > 0 && h > 0 ? { width: w, height: h } : undefined,
+                            videoCrop: w > h ? { xPct: 50, zoom: 1 } : undefined,
+                          });
+                        }
+                        showToast('链接视频已自动读取并套用！');
+                      })
+                      .catch((err) => showToast(err instanceof Error ? err.message : '自动读取失败'))
+                      .finally(() => setVideoUrlBusy(false));
+                  }, 10);
+                }
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && videoUrlInput.trim() && !videoUrlBusy) {
+                  e.preventDefault();
+                  const targetUrl = videoUrlInput.trim();
+                  setVideoUrlBusy(true);
+                  api
+                    .importFactoryVideoUrl(projectId, targetUrl)
+                    .then((res) => {
+                      setVideoUrlInput('');
+                      onReloadProject();
+                      if (res.item?.url) {
+                        const w = Number(res.item.width || 0);
+                        const h = Number(res.item.height || 0);
+                        updateActiveEd({
+                          videoId: String(res.item.id),
+                          videoName: String(res.item.original_name),
+                          videoUrl: String(res.item.url),
+                          videoDims: w > 0 && h > 0 ? { width: w, height: h } : undefined,
+                          videoCrop: w > h ? { xPct: 50, zoom: 1 } : undefined,
+                        });
+                      }
+                      showToast('链接视频已读取并套用！');
+                    })
+                    .catch((err) => showToast(err instanceof Error ? err.message : '读取失败'))
+                    .finally(() => setVideoUrlBusy(false));
+                }
+              }}
+              placeholder="粘贴 Pexels / 网盘视频链接，自动读取"
+              className="min-w-0 flex-1 rounded-lg border border-zinc-700 bg-zinc-950 px-2 py-1 text-[10px] text-zinc-100"
+            />
+            <button
+              type="button"
+              disabled={videoUrlBusy || !videoUrlInput.trim()}
+              onClick={async () => {
+                setVideoUrlBusy(true);
+                try {
+                  const res = await api.importFactoryVideoUrl(projectId, videoUrlInput.trim());
+                  setVideoUrlInput('');
+                  onReloadProject();
+                  if (res.item?.url) {
+                    const w = Number(res.item.width || 0);
+                    const h = Number(res.item.height || 0);
+                    updateActiveEd({
+                      videoId: String(res.item.id),
+                      videoName: String(res.item.original_name),
+                      videoUrl: String(res.item.url),
+                      videoDims: w > 0 && h > 0 ? { width: w, height: h } : undefined,
+                      videoCrop: w > h ? { xPct: 50, zoom: 1 } : undefined,
+                    });
+                  }
+                  showToast('链接视频已读取并套用！');
+                } catch (err) {
+                  showToast(err instanceof Error ? err.message : '读取失败');
+                } finally {
+                  setVideoUrlBusy(false);
+                }
+              }}
+              className="rounded-lg bg-amber-600 px-2 py-1 text-[10px] font-semibold text-white hover:bg-amber-500 disabled:opacity-40"
+            >
+              {videoUrlBusy ? '读取中...' : '读取'}
+            </button>
+            {videoUrlInput && (
+              <button
+                type="button"
+                onClick={() => setVideoUrlInput('')}
+                className="rounded-lg border border-zinc-700 px-1.5 py-1 text-[10px] text-zinc-400 hover:text-zinc-200"
+              >
+                清除
+              </button>
+            )}
+          </div>
+
+          {/* 调节字幕 + 调节视频 Side-by-side Buttons */}
+          <div className="grid grid-cols-2 gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                if (activeEd.subtitleItem) {
+                  setEditingSubItem(activeEd.subtitleItem);
+                } else {
+                  setEditingSubItem({
+                    id: activeEd.subtitleCode || 'custom',
+                    name: activeEd.subtitleName || '自定义字幕样式',
+                    category: '字幕',
+                    style: activeEd.subtitleStyle || {},
+                  });
+                }
+              }}
+              className="rounded-xl border border-zinc-700 bg-zinc-950 p-2 text-center hover:border-amber-500/60"
+            >
+              <div className="text-[11px] font-semibold text-zinc-100">调节字幕</div>
+              <div className="text-[9px] text-zinc-500">颜色 · 大小 · 行距</div>
+            </button>
+            <button
+              type="button"
+              onClick={() => setVideoAdjustModalOpen(true)}
+              className="rounded-xl border border-zinc-700 bg-zinc-950 p-2 text-center hover:border-amber-500/60"
+            >
+              <div className="inline-flex items-center gap-1 text-[11px] font-semibold text-zinc-100">
+                <Sun className="h-3 w-3 text-amber-400" /> 调节视频
+              </div>
+              <div className="text-[9px] text-zinc-500">亮度 · 阴影 · 对比</div>
+            </button>
           </div>
         </div>
 
@@ -799,165 +1811,576 @@ export function FactoryStudioTab({
                 <button
                   type="button"
                   disabled={cloudConnecting}
-                  onClick={handleConnectCloud}
+                  onClick={() => handleConnectCloud(true, cloudUrlInput)}
                   className="rounded-xl bg-amber-600 px-5 py-2 font-semibold text-white hover:bg-amber-500 disabled:opacity-50"
                 >
-                  {cloudConnecting ? '连接中...' : '连接'}
+                  {cloudConnecting ? '连接中...' : cloudConnected ? '连接并合并' : '连接'}
                 </button>
               </div>
               {cloudError && <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 p-2.5 text-[11px] text-rose-300">{cloudError}</div>}
             </div>
           ) : (
-            <div className="flex items-center justify-between rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-2 text-[11px]">
-              <span className="flex items-center gap-1.5 text-emerald-300">
-                <CheckCircle2 className="h-3.5 w-3.5" /> 已连接资源库：{cloudSavedUrl}
-              </span>
-              <div className="flex gap-3">
-                <button type="button" onClick={() => setCloudPanelOpen(true)} className="text-zinc-300 hover:underline">
-                  更换链接
-                </button>
-                <button
-                  type="button"
-                  onClick={async () => {
-                    await api.disconnectCloud();
-                    setCloudConnected(false);
-                    setCloudItems([]);
-                    setCloudCounts({});
-                    setCloudPanelOpen(true);
-                  }}
-                  className="text-rose-400 hover:underline"
-                >
-                  断开
-                </button>
+            <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-[11px] space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="flex items-center gap-1 text-emerald-300 font-medium">
+                    <CheckCircle2 className="h-3.5 w-3.5" /> 已连接 {cloudLibraries.length} 个资源库（重启自动保留）：
+                  </span>
+                  {cloudLibraries.map((lib) => {
+                    const isEnabled = lib.enabled !== false;
+                    const isPinned = cloudPriorityUrl === lib.url;
+                    return (
+                      <span
+                        key={lib.url}
+                        title={`${lib.url}（点击库名可置顶该库素材）`}
+                        className={`inline-flex items-center gap-1.5 rounded-lg border px-2 py-0.5 text-[10px] transition ${
+                          isPinned
+                            ? 'border-amber-400 bg-amber-500/20 text-amber-200 ring-1 ring-amber-400/40'
+                            : isEnabled
+                              ? 'border-emerald-500/40 bg-zinc-950/80 text-emerald-200'
+                              : 'border-zinc-700 bg-zinc-900/60 text-zinc-500 opacity-75'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={async (e) => {
+                            e.stopPropagation();
+                            try {
+                              const cfg = await api.toggleCloudUrl(lib.url, !isEnabled);
+                              setCloudLibraries(cfg.libraries || []);
+                              setCloudCounts(cfg.categoryCounts || {});
+                            } catch (err) {
+                              showToast(err instanceof Error ? err.message : '切换失败');
+                            }
+                          }}
+                          title={isEnabled ? '点击关闭此库（暂停使用，不删除）' : '点击开启此库'}
+                          className={`rounded-full px-1.5 py-0.2 text-[9px] font-bold ${
+                            isEnabled ? 'bg-emerald-600 text-white' : 'bg-zinc-700 text-zinc-300'
+                          }`}
+                        >
+                          {isEnabled ? '开' : '关'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const nextPin = isPinned ? '' : lib.url;
+                            setCloudPriorityUrl(nextPin);
+                            showToast(nextPin ? `已置顶「${lib.label}」素材，优先显示在最前面` : '已取消置顶，恢复多库混排');
+                          }}
+                          className="cursor-pointer font-medium hover:text-amber-300"
+                          title="点击置顶此库素材（再次点击取消置顶）"
+                        >
+                          {isPinned ? '★ 置顶 · ' : ''}
+                          {lib.label} ({lib.total})
+                        </button>
+                        <button
+                          type="button"
+                          onClick={async (e) => {
+                            e.stopPropagation();
+                            try {
+                              if (cloudLibraries.length <= 1) {
+                                await api.disconnectCloud();
+                                setCloudConnected(false);
+                                setCloudSavedUrl('');
+                                setCloudLibraries([]);
+                                setCloudCounts({});
+                                setCloudItems([]);
+                                setCloudPriorityUrl('');
+                                setCloudPanelOpen(true);
+                                showToast('已移除资源库');
+                                return;
+                              }
+                              const cfg = await api.removeCloudUrl(lib.url);
+                              if (cloudPriorityUrl === lib.url) setCloudPriorityUrl('');
+                              setCloudConnected(cfg.connected);
+                              setCloudSavedUrl(cfg.url);
+                              setCloudLibraries(cfg.libraries || []);
+                              setCloudCounts(cfg.categoryCounts || {});
+                              if (!cfg.connected) {
+                                setCloudItems([]);
+                                setCloudPanelOpen(true);
+                              }
+                              showToast(`已移除「${lib.label}」`);
+                            } catch (err) {
+                              showToast(err instanceof Error ? err.message : '移除失败，请重启服务后再试');
+                            }
+                          }}
+                          className="text-zinc-400 hover:text-rose-400"
+                          title="移除此库"
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+                      </span>
+                    );
+                  })}
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setAddCloudOpen((o) => !o)}
+                    className="inline-flex items-center gap-0.5 rounded-lg bg-amber-600 px-2.5 py-1 text-[10px] font-semibold text-white hover:bg-amber-500"
+                  >
+                    <Plus className="h-3 w-3" /> 新增库
+                  </button>
+                  <button
+                    type="button"
+                    disabled={syncingClouds}
+                    onClick={async () => {
+                      setSyncingClouds(true);
+                      try {
+                        const synced = await api.syncCloudLibraries();
+                        setCloudLibraries(synced.libraries || []);
+                        setCloudCounts(synced.categoryCounts || {});
+                        if (CLOUD_TABS.has(resTab)) {
+                          await loadCloudTabItems(resTab as Exclude<ResourceTab, 'text_audio' | 'video'>, cloudQuery, cloudSort, 0, false);
+                        }
+                        showToast(`已同步最新素材（当前启用共 ${synced.total ?? 0} 款）`);
+                      } catch (err) {
+                        showToast(err instanceof Error ? err.message : '同步失败');
+                      } finally {
+                        setSyncingClouds(false);
+                      }
+                    }}
+                    className="inline-flex items-center gap-0.5 rounded-lg border border-emerald-500/40 bg-emerald-600/20 px-2 py-1 text-[10px] font-medium text-emerald-200 hover:bg-emerald-600/30 disabled:opacity-50"
+                  >
+                    <RotateCcw className={`h-3 w-3 ${syncingClouds ? 'animate-spin' : ''}`} /> {syncingClouds ? '同步中...' : '同步更新'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await api.disconnectCloud();
+                      setCloudConnected(false);
+                      setCloudLibraries([]);
+                      setCloudItems([]);
+                      setCloudCounts({});
+                      setCloudPanelOpen(true);
+                    }}
+                    className="text-rose-400 hover:underline"
+                  >
+                    断开全部
+                  </button>
+                </div>
               </div>
+
+              {addCloudOpen && (
+                <div className="flex items-center gap-2 pt-1 border-t border-emerald-500/20">
+                  <input
+                    value={addCloudUrlInput}
+                    onChange={(e) => setAddCloudUrlInput(e.target.value)}
+                    onKeyDown={(e) => e.key === 'Enter' && handleConnectCloud(true, addCloudUrlInput)}
+                    placeholder="粘贴新增资源库链接（如 https://vn-subtitle-cloud.fb-muse-dad32d.workers.dev/），连接后自动合并全部素材"
+                    className="flex-1 rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-100"
+                  />
+                  <button
+                    type="button"
+                    disabled={cloudConnecting || !addCloudUrlInput.trim()}
+                    onClick={() => handleConnectCloud(true, addCloudUrlInput)}
+                    className="rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-500 disabled:opacity-40"
+                  >
+                    {cloudConnecting ? '连接中...' : '连接并合并'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setAddCloudOpen(false)}
+                    className="rounded-lg border border-zinc-700 px-2.5 py-1.5 text-xs text-zinc-300 hover:bg-zinc-800"
+                  >
+                    取消
+                  </button>
+                </div>
+              )}
+              {cloudError && <div className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-2.5 py-1 text-[10px] text-rose-300">{cloudError}</div>}
             </div>
           )}
 
-          {/* 9 Category Tabs matching remote library */}
-          <div className="flex flex-wrap gap-1.5">
+          {/* Dynamic Category Tabs matching whichever subtitle library is connected */}
+          <div className="flex flex-wrap gap-1">
             {[
-              { id: 'text_audio' as ResourceTab, label: '文案音频', sub: `${texts.length} 条 / ${audios.length} 音` },
-              { id: 'video' as ResourceTab, label: '视频', sub: `${videos.length} 个` },
-              { id: 'subtitle' as ResourceTab, label: '动态字幕', sub: cloudConnected ? `${cloudCounts['字幕'] ?? 0} 款` : '未连接' },
-              { id: 'scroll' as ResourceTab, label: '滚动字幕', sub: cloudConnected ? `${cloudCounts['覆层'] ?? 0} 款` : '未连接' },
-              { id: 'animation' as ResourceTab, label: '动画元素', sub: cloudConnected ? `${cloudCounts['动画小元素'] ?? 0} 款` : '未连接' },
-              { id: 'particle' as ResourceTab, label: '粒子特效', sub: cloudConnected ? `${cloudCounts['粒子特效'] ?? 0} 款` : '未连接' },
-              { id: 'border' as ResourceTab, label: '动态边框', sub: cloudConnected ? `${cloudCounts['动态边框'] ?? 0} 款` : '未连接' },
-              { id: 'combo' as ResourceTab, label: '字幕组合', sub: cloudConnected ? `${cloudCounts['字幕组合'] ?? 0} 款` : '未连接' },
-              { id: 'advent' as ResourceTab, label: '圣诞专区', sub: cloudConnected ? `${cloudCounts['advent'] ?? 0} 款` : '未连接' },
-            ].map((t) => (
+              { id: 'text_audio' as ResourceTab, label: '文案音频', sub: `${texts.length} 条`, show: true },
+              { id: 'video' as ResourceTab, label: '视频', sub: `${videos.length} 个`, show: true },
+              { id: 'subtitle' as ResourceTab, label: '动态字幕', sub: cloudConnected ? `${cloudCounts['字幕'] ?? 0} 款` : '未连接', show: true },
+              { id: 'scroll' as ResourceTab, label: '滚动字幕', sub: cloudConnected ? `${cloudCounts['覆层'] ?? 0} 款` : '未连接', show: true },
+              { id: 'animation' as ResourceTab, label: '动画元素', sub: cloudConnected ? `${cloudCounts['动画小元素'] ?? 0} 款` : '未连接', show: true },
+              { id: 'particle' as ResourceTab, label: '粒子特效', sub: cloudConnected ? `${cloudCounts['粒子特效'] ?? 0} 款` : '未连接', show: true },
+              { id: 'border' as ResourceTab, label: '动态边框', sub: cloudConnected ? `${cloudCounts['动态边框'] ?? 0} 款` : '未连接', show: true },
+            ]
+              .filter((t) => t.show)
+              .map((t) => (
               <button
                 key={t.id}
                 type="button"
                 onClick={() => setResTab(t.id)}
-                className={`min-w-[92px] flex-1 rounded-xl border px-2.5 py-2 text-center transition ${
+                className={`min-w-[78px] flex-1 rounded-xl border px-2 py-1.5 text-center transition ${
                   resTab === t.id ? 'border-amber-500 bg-amber-600 text-white' : 'border-zinc-800 bg-zinc-900/60 text-zinc-300 hover:border-zinc-700'
                 }`}
               >
-                <div className="font-semibold">{t.label}</div>
+                <div className="text-[11px] font-semibold">{t.label}</div>
                 <div className={`text-[10px] ${resTab === t.id ? 'text-amber-100' : 'text-zinc-500'}`}>{t.sub}</div>
               </button>
             ))}
           </div>
 
           {/* Tab Content */}
-          {resTab === 'text_audio' && (
-            <div className="grid gap-3 md:grid-cols-2">
-              <div className="rounded-2xl border border-zinc-800 bg-zinc-900/50 p-4 space-y-2">
-                <div className="flex items-center justify-between">
-                  <span className="font-semibold">文案 ({texts.length})</span>
-                  <button type="button" onClick={onOpenTextImport} className="text-sky-400 hover:underline">+ 导入文案</button>
-                </div>
-                {texts.map((t) => (
-                  <div
-                    key={t.id}
-                    onClick={() => updateActiveEd({ textDocId: t.id, scriptText: t.body })}
-                    className={`cursor-pointer rounded-xl border p-2.5 ${activeEd.textDocId === t.id ? 'border-amber-500 bg-amber-500/10' : 'border-zinc-800 bg-zinc-950'}`}
-                  >
-                    <div className="text-[11px] font-semibold text-zinc-200">{t.task_code} · {t.title}</div>
-                    <div className="mt-1 line-clamp-2 text-[11px] text-zinc-400">{t.body}</div>
+          {resTab === 'text_audio' && (() => {
+            const sortStarred = (list: TextDocumentItem[]) =>
+              [...list].sort((a, b) => (b.is_starred ? 1 : 0) - (a.is_starred ? 1 : 0));
+            const isLongDoc = (t: TextDocumentItem) => {
+              const pa = audios.find((a) => a.id === t.paired_audio_id);
+              const dur = pa ? Math.round(pa.duration) : 0;
+              if (t.script_type === 'long') return true;
+              if (t.script_type === 'short') return false;
+              return dur > 60 || t.body.length > 120 || t.body.trim().split(/\s+/).filter(Boolean).length > 25;
+            };
+            const shortTexts = sortStarred(texts.filter((t) => !isLongDoc(t)));
+            const longTexts = sortStarred(texts.filter((t) => isLongDoc(t)));
+            const pairedTexts = sortStarred(texts.filter((t) => Boolean(t.paired_audio_id)));
+
+            const renderScriptCard = (t: TextDocumentItem, allowAudioPlayer = false) => {
+              const pairedAudio = audios.find((a) => a.id === t.paired_audio_id);
+              const isActive = activeEd.textDocId === t.id;
+              const checked = selectedTextIds.has(t.id);
+              const wordCount = t.body.trim().split(/\s+/).filter(Boolean).length;
+              const durSec = pairedAudio ? Math.round(pairedAudio.duration) : 0;
+              const longFlag = isLongDoc(t);
+
+              return (
+                <div
+                  key={t.id}
+                  onClick={() => {
+                    const patch: Partial<StudioEdition> = { textDocId: t.id, scriptText: t.body };
+                    if (pairedAudio) {
+                      patch.audioId = pairedAudio.id;
+                      patch.audioName = pairedAudio.original_name;
+                      patch.audioUrl = pairedAudio.url;
+                    }
+                    updateActiveEd(patch);
+                  }}
+                  className={`cursor-pointer rounded-xl border p-2.5 transition ${
+                    isActive ? 'border-emerald-500/80 bg-emerald-500/5' : 'border-zinc-800 bg-zinc-950/80 hover:border-zinc-700'
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-1.5">
+                    <div className="flex items-start gap-1.5 min-w-0">
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onClick={(e) => e.stopPropagation()}
+                        onChange={() => {
+                          setSelectedTextIds((prev) => {
+                            const next = new Set(prev);
+                            if (next.has(t.id)) next.delete(t.id);
+                            else next.add(t.id);
+                            return next;
+                          });
+                        }}
+                        className="mt-0.5 h-3 w-3 accent-rose-500 shrink-0"
+                      />
+                      <div className="min-w-0">
+                        <div className="font-bold text-zinc-100 text-[11px] leading-snug truncate">{t.title || t.body.slice(0, 24)}</div>
+                        <div className="mt-0.5 flex flex-wrap items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={async (e) => {
+                              e.stopPropagation();
+                              await api.updateFactoryText(t.id, { script_type: longFlag ? 'short' : 'long' });
+                              onReloadProject();
+                            }}
+                            title="点击切换长/短文案分类"
+                            className="rounded-full border border-emerald-500/40 bg-emerald-500/10 px-1.5 py-0.2 text-[9px] font-medium text-emerald-300 hover:bg-emerald-500/20"
+                          >
+                            {longFlag ? '长文案' : '短文案'}{durSec > 0 ? ` · ${durSec}秒` : ''}
+                          </button>
+                          {isActive && (
+                            <span className="rounded-full border border-zinc-600 bg-zinc-800 px-1.5 py-0.2 text-[9px] text-zinc-200">
+                              ✓ 当前
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={async (e) => {
+                          e.stopPropagation();
+                          await api.updateFactoryText(t.id, { is_starred: t.is_starred ? 0 : 1 });
+                          onReloadProject();
+                        }}
+                        title={t.is_starred ? '已收藏置顶，再点取消收藏' : '点击星标置顶'}
+                        className={`flex h-6 w-6 items-center justify-center rounded-full border transition ${
+                          t.is_starred
+                            ? 'border-amber-500/50 bg-amber-500/15 text-amber-400'
+                            : 'border-zinc-700 bg-zinc-900 text-zinc-400 hover:text-amber-300'
+                        }`}
+                      >
+                        <Star className="h-3 w-3" fill={t.is_starred ? 'currentColor' : 'none'} />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={async (e) => {
+                          e.stopPropagation();
+                          await api.deleteFactoryText(t.id);
+                          onReloadProject();
+                          showToast('已删除该条文案');
+                        }}
+                        title="删除这一条"
+                        className="flex h-6 w-6 items-center justify-center rounded-full border border-zinc-700 bg-zinc-900 text-rose-400 hover:bg-rose-600/20"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    </div>
                   </div>
-                ))}
-              </div>
-              <div className="rounded-2xl border border-zinc-800 bg-zinc-900/50 p-4 space-y-2">
-                <div className="flex items-center justify-between">
-                  <span className="font-semibold">音频 / 配音 / 音效 ({audios.length})</span>
-                  <div className="flex gap-2">
+
+                  <div className="mt-1.5 whitespace-pre-line text-[10px] text-zinc-400 line-clamp-3">
+                    {t.body}
+                  </div>
+                  <div className="mt-1 text-[9px] text-zinc-500">
+                    {wordCount} 词{pairedAudio ? ` · 音频：${pairedAudio.original_name}` : ''}
+                  </div>
+
+                  {allowAudioPlayer && pairedAudio && (
+                    <audio
+                      controls
+                      src={pairedAudio.url}
+                      onClick={(e) => e.stopPropagation()}
+                      className="mt-1.5 h-7 w-full"
+                    />
+                  )}
+                </div>
+              );
+            };
+
+            return (
+              <div className="space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-zinc-800 bg-zinc-900/60 px-3 py-2">
+                  <div className="text-[11px] text-zinc-300">
+                    上传/粘贴文案自动区分<strong className="text-sky-300">短文案</strong>与<strong className="text-violet-300">长文案</strong>（支持分段、断行），右上角可点 ★ 收藏置顶或 × 删除。
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    {selectedTextIds.size > 0 && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await api.batchDeleteFactoryTexts([...selectedTextIds]);
+                          setSelectedTextIds(new Set());
+                          onReloadProject();
+                          showToast('已批量删除选中文案');
+                        }}
+                        className="inline-flex items-center gap-1 rounded-lg border border-rose-500/40 bg-rose-600/20 px-2.5 py-1 text-[11px] text-rose-300 hover:bg-rose-600/30"
+                      >
+                        <Trash2 className="h-3 w-3" /> 批量删除 ({selectedTextIds.size})
+                      </button>
+                    )}
                     <button
                       type="button"
-                      onClick={async () => {
-                        if (!activeEd.scriptText.trim()) return showToast('请先选择或输入文案');
-                        try {
-                          const tts = await api.synthesizeVoice({ text: activeEd.scriptText });
-                          updateActiveEd({ audioUrl: tts.url, audioName: 'AI生成配音.mp3' });
-                          onReloadProject();
-                          showToast('已一键生成配音并绑定到当前版');
-                        } catch (err) {
-                          showToast(err instanceof Error ? err.message : '配音失败');
-                        }
-                      }}
-                      className="text-emerald-400 hover:underline"
+                      onClick={onOpenTextImport}
+                      className="rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-1 text-[11px] text-zinc-200 hover:bg-zinc-800"
                     >
-                      一键 AI 配音
+                      + 批量导入表格/文件
                     </button>
-                    <button type="button" onClick={onTriggerAudioUpload} className="text-amber-400 hover:underline">+ 上传音频/音效</button>
+                    <button
+                      type="button"
+                      onClick={() => setTextAudioModalOpen(true)}
+                      className="rounded-lg bg-amber-600 px-3 py-1 text-[11px] font-semibold text-white hover:bg-amber-500"
+                    >
+                      + 新增文案音频
+                    </button>
                   </div>
                 </div>
-                {audios.map((a) => (
-                  <div
-                    key={a.id}
-                    className={`rounded-xl border p-2.5 ${activeEd.audioId === a.id || activeEd.bgmUrl === a.url ? 'border-amber-500 bg-amber-500/10' : 'border-zinc-800 bg-zinc-950'}`}
-                  >
-                    <div className="flex items-center justify-between text-[11px] font-medium text-zinc-200">
-                      <span className="truncate">{a.original_name}</span>
-                      <span className="text-zinc-500">{a.duration.toFixed(1)}s</span>
+
+                {/* 3 Columns: 短文案 | 长文案 | 文案音频 */}
+                <div className="grid gap-3 md:grid-cols-3">
+                  {/* Column 1: 短文案 */}
+                  <div className="rounded-2xl border border-zinc-800 bg-zinc-900/50 p-3 space-y-2 max-h-[540px] overflow-y-auto">
+                    <div className="flex items-center justify-between border-b border-zinc-800 pb-1.5">
+                      <span className="text-xs font-bold text-sky-300">短文案 ({shortTexts.length})</span>
+                      <span className="text-[10px] text-zinc-500">≤120字/≤25词</span>
                     </div>
-                    <div className="mt-1.5 flex gap-2 text-[10px]">
-                      <button
-                        type="button"
-                        onClick={() => updateActiveEd({ audioId: a.id, audioName: a.original_name, audioUrl: a.url })}
-                        className="rounded bg-zinc-800 px-2 py-0.5 text-zinc-200 hover:bg-amber-600"
-                      >
-                        设为配音
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => updateActiveEd({ bgmUrl: a.url, bgmName: a.original_name })}
-                        className="rounded bg-zinc-800 px-2 py-0.5 text-zinc-200 hover:bg-emerald-600"
-                      >
-                        设为背景音效(BGM)
-                      </button>
-                    </div>
+                    {shortTexts.length === 0 ? (
+                      <div className="py-8 text-center text-[11px] text-zinc-500">暂无短文案</div>
+                    ) : (
+                      shortTexts.map((t) => renderScriptCard(t, false))
+                    )}
                   </div>
-                ))}
+
+                  {/* Column 2: 长文案 */}
+                  <div className="rounded-2xl border border-zinc-800 bg-zinc-900/50 p-3 space-y-2 max-h-[540px] overflow-y-auto">
+                    <div className="flex items-center justify-between border-b border-zinc-800 pb-1.5">
+                      <span className="text-xs font-bold text-violet-300">长文案 ({longTexts.length})</span>
+                      <span className="text-[10px] text-zinc-500">&gt;120字/&gt;25词</span>
+                    </div>
+                    {longTexts.length === 0 ? (
+                      <div className="py-8 text-center text-[11px] text-zinc-500">暂无长文案</div>
+                    ) : (
+                      longTexts.map((t) => renderScriptCard(t, false))
+                    )}
+                  </div>
+
+                  {/* Column 3: 文案音频 (Paired + Audio Library) */}
+                  <div className="rounded-2xl border border-zinc-800 bg-zinc-900/50 p-3 space-y-2 max-h-[540px] overflow-y-auto">
+                    <div className="flex items-center justify-between border-b border-zinc-800 pb-1.5">
+                      <span className="text-xs font-bold text-amber-300">文案音频 ({pairedTexts.length} 组 / {audios.length} 音)</span>
+                      <button type="button" onClick={onTriggerAudioUpload} className="text-[10px] text-amber-400 hover:underline">
+                        + 上传音频
+                      </button>
+                    </div>
+                    {pairedTexts.map((t) => renderScriptCard(t, true))}
+
+                    {audios.length > 0 && (
+                      <div className="pt-1 space-y-1.5">
+                        <div className="text-[10px] font-semibold text-zinc-400">音频库（点「配对」可绑定到当前选中文案）</div>
+                        {audios.map((a) => (
+                          <div
+                            key={a.id}
+                            className={`rounded-xl border p-2 ${
+                              activeEd.audioId === a.id || activeEd.bgmUrl === a.url ? 'border-amber-500 bg-amber-500/10' : 'border-zinc-800 bg-zinc-950'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between text-[11px] font-medium text-zinc-200">
+                              <span className="truncate">{a.original_name}</span>
+                              <span className="text-[10px] text-zinc-500">{a.duration.toFixed(1)}s</span>
+                            </div>
+                            <div className="mt-1 flex flex-wrap gap-1.5 text-[10px]">
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  updateActiveEd({ audioId: a.id, audioName: a.original_name, audioUrl: a.url });
+                                  if (activeEd.textDocId) {
+                                    await api.updateFactoryText(activeEd.textDocId, { paired_audio_id: a.id }).catch(() => {});
+                                    onReloadProject();
+                                    showToast('已将该音频与当前文案配对');
+                                  }
+                                }}
+                                className="rounded bg-zinc-800 px-2 py-0.5 text-zinc-200 hover:bg-amber-600"
+                              >
+                                设为配音并配对
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => updateActiveEd({ bgmUrl: a.url, bgmName: a.original_name })}
+                                className="rounded bg-zinc-800 px-2 py-0.5 text-zinc-200 hover:bg-emerald-600"
+                              >
+                                设为 BGM
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                    {pairedTexts.length === 0 && audios.length === 0 && (
+                      <div className="py-8 text-center text-[11px] text-zinc-500">暂无配对音频，点右上角「+ 新增文案音频」</div>
+                    )}
+                  </div>
+                </div>
               </div>
-            </div>
-          )}
+            );
+          })()}
 
           {resTab === 'video' && (
             <div className="space-y-3">
-              <div className="flex items-center justify-between">
-                <span className="text-zinc-400">点选视频换到「{activeEd.name}」，自动适应 9:16 预览</span>
-                <button type="button" onClick={onTriggerVideoUpload} className="inline-flex items-center gap-1 rounded-xl bg-amber-600 px-3 py-1.5 font-semibold text-white">
-                  <Upload className="h-3.5 w-3.5" /> + 导入视频
-                </button>
-              </div>
-              <div className="grid gap-3 sm:grid-cols-3 lg:grid-cols-4">
-                {videos.map((v) => (
-                  <div
-                    key={v.id}
-                    onClick={() => updateActiveEd({ videoId: v.id, videoName: v.original_name, videoUrl: v.url })}
-                    className={`cursor-pointer overflow-hidden rounded-2xl border transition ${
-                      activeEd.videoId === v.id ? 'border-amber-500 ring-2 ring-amber-500/30' : 'border-zinc-800 bg-zinc-900/60 hover:border-zinc-600'
-                    }`}
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-zinc-800 bg-zinc-900/60 p-2.5">
+                <div className="flex flex-1 min-w-[220px] items-center gap-2">
+                  <input
+                    value={videoUrlInput}
+                    onChange={(e) => setVideoUrlInput(e.target.value)}
+                    placeholder="粘贴 Google Drive 网盘链接 / Pexels 链接 / 直达 MP4 链接，无需手动下载上传..."
+                    className="flex-1 rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-100"
+                  />
+                  <button
+                    type="button"
+                    disabled={videoUrlBusy || !videoUrlInput.trim()}
+                    onClick={async () => {
+                      setVideoUrlBusy(true);
+                      try {
+                        const res = await api.importFactoryVideoUrl(projectId, videoUrlInput.trim());
+                        setVideoUrlInput('');
+                        onReloadProject();
+                        if (res.item?.url) {
+                          updateActiveEd({
+                            videoId: String(res.item.id),
+                            videoName: String(res.item.original_name),
+                            videoUrl: String(res.item.url),
+                          });
+                        }
+                        showToast('链接视频已拉取并直接应用到当前制作版！');
+                      } catch (err) {
+                        showToast(err instanceof Error ? err.message : '链接导入失败');
+                      } finally {
+                        setVideoUrlBusy(false);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1 rounded-lg bg-violet-600 px-3 py-1.5 text-[11px] font-medium text-white hover:bg-violet-500 disabled:opacity-40"
                   >
-                    <div className="relative h-36 bg-zinc-950">
-                      {v.thumbnail_url ? <img src={v.thumbnail_url} alt={v.original_name} className="h-full w-full object-cover" /> : <video src={v.url} className="h-full w-full object-cover" muted />}
-                      <span className="absolute bottom-1.5 right-1.5 rounded bg-black/75 px-1.5 py-0.5 text-[10px]">{v.duration.toFixed(0)}s</span>
+                    <CloudDownload className="h-3.5 w-3.5" /> {videoUrlBusy ? '拉取中...' : '链接导入'}
+                  </button>
+                </div>
+                <div className="flex items-center gap-2">
+                  {selectedVideoIds.size > 0 && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await api.batchDeleteFactoryVideos([...selectedVideoIds]);
+                        setSelectedVideoIds(new Set());
+                        onReloadProject();
+                        showToast('已批量删除选中视频');
+                      }}
+                      className="inline-flex items-center gap-1 rounded-lg bg-rose-600/20 border border-rose-500/40 px-2.5 py-1.5 text-[11px] text-rose-300"
+                    >
+                      <Trash2 className="h-3 w-3" /> 批量删除 ({selectedVideoIds.size})
+                    </button>
+                  )}
+                  <button type="button" onClick={onTriggerVideoUpload} className="inline-flex items-center gap-1 rounded-lg bg-amber-600 px-3 py-1.5 text-[11px] font-semibold text-white">
+                    <Upload className="h-3.5 w-3.5" /> + 上传视频
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid gap-3 sm:grid-cols-3 lg:grid-cols-4">
+                {videos.map((v) => {
+                  const checked = selectedVideoIds.has(v.id);
+                  return (
+                    <div
+                      key={v.id}
+                      onClick={() => updateActiveEd({ videoId: v.id, videoName: v.original_name, videoUrl: v.url })}
+                      className={`cursor-pointer overflow-hidden rounded-2xl border transition ${
+                        activeEd.videoId === v.id ? 'border-amber-500 ring-2 ring-amber-500/30' : 'border-zinc-800 bg-zinc-900/60 hover:border-zinc-600'
+                      }`}
+                    >
+                      <div className="relative h-36 bg-zinc-950">
+                        {v.thumbnail_url ? <img src={v.thumbnail_url} alt={v.original_name} className="h-full w-full object-cover" /> : <video src={v.url} className="h-full w-full object-cover" muted />}
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onClick={(e) => e.stopPropagation()}
+                          onChange={() => {
+                            setSelectedVideoIds((prev) => {
+                              const next = new Set(prev);
+                              if (next.has(v.id)) next.delete(v.id);
+                              else next.add(v.id);
+                              return next;
+                            });
+                          }}
+                          className="absolute top-2 left-2 h-3.5 w-3.5 accent-rose-500"
+                        />
+                        <button
+                          type="button"
+                          onClick={async (e) => {
+                            e.stopPropagation();
+                            await api.deleteFactoryVideo(v.id);
+                            onReloadProject();
+                            showToast('已删除视频');
+                          }}
+                          className="absolute top-2 right-2 rounded bg-black/75 p-1 text-zinc-300 hover:bg-rose-600 hover:text-white"
+                          title="删除视频"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                        </button>
+                        <span className="absolute bottom-1.5 right-1.5 rounded bg-black/75 px-1.5 py-0.5 text-[10px]">{v.duration.toFixed(0)}s</span>
+                      </div>
+                      <div className="truncate p-2 text-[11px] font-medium text-zinc-200">{v.original_name}</div>
                     </div>
-                    <div className="truncate p-2 text-[11px] font-medium text-zinc-200">{v.original_name}</div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
           )}
@@ -1012,7 +2435,7 @@ export function FactoryStudioTab({
                     <div className="py-12 text-center text-zinc-400">正在从资源库拉取...</div>
                   ) : (
                     <>
-                      <div className="grid gap-3 grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">
+                      <div className="grid gap-3 grid-cols-2 sm:grid-cols-3 xl:grid-cols-4">
                         {cloudItems.map((item) => {
                           const id = String(item.id);
                           const style = (item.style as Record<string, unknown>) || {};
@@ -1020,16 +2443,20 @@ export function FactoryStudioTab({
                           const downloads = Number(item.downloads_total ?? 0);
                           const isHot = downloads >= 30 || Number(item.sort_weight ?? 0) >= 90;
                           const selected =
-                            (['subtitle', 'scroll', 'combo', 'advent'].includes(resTab) && activeEd.subtitleCode === id) ||
+                            (['subtitle', 'scroll', 'combo', 'autopack', 'advent'].includes(resTab) && activeEd.subtitleCode === id) ||
                             (resTab === 'border' && activeEd.borderCode === id) ||
                             (resTab === 'particle' && activeEd.particleCode === id) ||
                             (resTab === 'animation' && activeEd.animationCode === id);
+
+                          const isHovered = hoveredCloudId === id;
 
                           return (
                             <button
                               key={id}
                               type="button"
-                              onClick={() => handleSelectCloudItem(item, true)}
+                              onMouseEnter={() => setHoveredCloudId(id)}
+                              onMouseLeave={() => setHoveredCloudId((cur) => (cur === id ? null : cur))}
+                              onClick={() => handleSelectCloudItem(item, false)}
                               className={`group flex flex-col overflow-hidden rounded-2xl border text-left transition ${
                                 selected ? 'border-amber-500 ring-2 ring-amber-500/30 bg-zinc-900' : 'border-zinc-800 bg-zinc-900/70 hover:border-zinc-600'
                               }`}
@@ -1055,22 +2482,50 @@ export function FactoryStudioTab({
                                 )}
 
                                 {assets.webm_alpha_url ? (
-                                  <video
-                                    src={assets.webm_alpha_url}
-                                    poster={assets.poster_url || undefined}
-                                    autoPlay
-                                    loop
-                                    muted
-                                    playsInline
-                                    className="h-full w-full object-contain"
-                                  />
+                                  isHovered || selected ? (
+                                    <video
+                                      src={assets.webm_alpha_url}
+                                      poster={assets.poster_url || undefined}
+                                      autoPlay
+                                      loop
+                                      muted
+                                      playsInline
+                                      className="h-full w-full object-contain"
+                                    />
+                                  ) : assets.poster_url ? (
+                                    <>
+                                      <img src={assets.poster_url} alt={id} loading="lazy" className="h-full w-full object-contain" />
+                                      <span className="absolute bottom-1.5 right-1.5 rounded bg-black/70 px-1.5 py-0.5 text-[9px] text-zinc-300">
+                                        悬停动效
+                                      </span>
+                                    </>
+                                  ) : (
+                                    <video
+                                      src={assets.webm_alpha_url}
+                                      preload="metadata"
+                                      muted
+                                      playsInline
+                                      className="h-full w-full object-contain"
+                                    />
+                                  )
                                 ) : assets.poster_url ? (
-                                  <img src={assets.poster_url} alt={id} className="h-full w-full object-contain" />
+                                  <img src={assets.poster_url} alt={id} loading="lazy" className="h-full w-full object-contain" />
+                                ) : ['subtitle', 'scroll', 'autopack'].includes(resTab) && originKernelReady ? (
+                                  <OriginSubtitleCanvas
+                                    item={item}
+                                    isStaticThumb
+                                    animate={isHovered}
+                                    width={220}
+                                    height={390}
+                                    className="h-full w-full object-contain pointer-events-none"
+                                  />
                                 ) : (
                                   <RichSubtitlePreview
-                                    text={String((style.sample_text as string) || 'Ang Diyos ay laging gumagabay')}
+                                    text={String(style.sample_text || style.sample_text_vi || style.sample_text_my || 'Ang Diyos ay laging gumagabay')}
                                     styleObj={style}
+                                    assetsObj={assets}
                                     compact
+                                    animate={isHovered}
                                   />
                                 )}
                               </div>
@@ -1078,21 +2533,13 @@ export function FactoryStudioTab({
                               <div className="p-2.5 space-y-1">
                                 <div className="flex items-center justify-between text-[11px]">
                                   <span className="font-mono font-bold text-zinc-100">{id}</span>
-                                  <span className="text-[10px] text-zinc-500">调用 {downloads}</span>
+                                  <span className="text-[10px] text-zinc-500">
+                                    {cloudLibraries.length > 1 && item._cloudLabel ? `${String(item._cloudLabel)} · ` : ''}调用 {downloads}
+                                  </span>
                                 </div>
                                 <div className="line-clamp-1 text-[11px] text-zinc-300">{String(item.name)}</div>
                                 <div className="flex items-center justify-between pt-0.5">
                                   <span className="text-[10px] text-zinc-500">{String(item.font_family || item.category)}</span>
-                                  <span
-                                    role="button"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      setEditingSubItem(item);
-                                    }}
-                                    className="inline-flex items-center gap-0.5 rounded bg-zinc-800 px-1.5 py-0.5 text-[10px] text-amber-300 hover:bg-amber-600 hover:text-white"
-                                  >
-                                    <Sliders className="h-2.5 w-2.5" /> 精调
-                                  </span>
                                 </div>
                               </div>
                             </button>
@@ -1113,13 +2560,13 @@ export function FactoryStudioTab({
                                 resTab as Exclude<ResourceTab, 'text_audio' | 'video'>,
                                 cloudQuery,
                                 cloudSort,
-                                cloudOffset + 60,
+                                cloudOffset + 24,
                                 true
                               )
                             }
                             className="rounded-xl bg-zinc-800 px-4 py-2 text-xs font-medium text-zinc-100 hover:bg-amber-600 disabled:opacity-50"
                           >
-                            {cloudLoading ? '加载中...' : '加载更多 (+60 款)'}
+                            {cloudLoading ? '加载中...' : '加载更多 (+24 款)'}
                           </button>
                         </div>
                       )}
@@ -1169,6 +2616,53 @@ export function FactoryStudioTab({
               });
             }
           }}
+        />
+      )}
+
+      {watermarkModalOpen && (
+        <WatermarkModal
+          value={watermark}
+          onChange={setWatermark}
+          onClose={() => setWatermarkModalOpen(false)}
+        />
+      )}
+
+      {videoAdjustModalOpen && (
+        <VideoAdjustModal
+          editionName={activeEd.name}
+          videoName={activeEd.videoName}
+          value={activeEd.videoAdjust || DEFAULT_VIDEO_ADJUST}
+          onChange={(next) => updateActiveEd({ videoAdjust: next })}
+          onApplyAll={() => {
+            const adj = activeEd.videoAdjust || DEFAULT_VIDEO_ADJUST;
+            setEditions((prev) => prev.map((e) => ({ ...e, videoAdjust: { ...adj } })));
+            showToast('已将当前调色应用到全部制作版');
+          }}
+          onClose={() => setVideoAdjustModalOpen(false)}
+        />
+      )}
+
+      {textAudioModalOpen && (
+        <TextAudioModal
+          projectId={projectId}
+          editionName={activeEd.name}
+          audios={audios}
+          onSaved={(created) => {
+            updateActiveEd({
+              textDocId: created.textId,
+              scriptText: created.body,
+              ...(created.audioId
+                ? {
+                    audioId: created.audioId,
+                    audioName: created.audioName,
+                    audioUrl: created.audioUrl,
+                  }
+                : {}),
+            });
+            onReloadProject();
+            showToast('已保存文案音频并套用到当前版');
+          }}
+          onClose={() => setTextAudioModalOpen(false)}
         />
       )}
     </div>

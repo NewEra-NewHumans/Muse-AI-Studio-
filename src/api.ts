@@ -194,21 +194,71 @@ export const api = {
 
   // Subtitle Cloud & Templates
   getCloudConfig: () =>
-    req<{ url: string; connected: boolean; categoryCounts?: Record<string, number>; total?: number }>('/api/subtitle-cloud/config'),
-  connectCloud: (url: string) =>
-    req<{ url: string; connected: boolean; categoryCounts?: Record<string, number>; total?: number }>('/api/subtitle-cloud/connect', {
+    req<{
+      url: string;
+      urls?: string[];
+      libraries?: Array<{ url: string; label: string; enabled?: boolean; total: number; categoryCounts: Record<string, number> }>;
+      connected: boolean;
+      categoryCounts?: Record<string, number>;
+      total?: number;
+    }>('/api/subtitle-cloud/config'),
+  connectCloud: (url: string, append = false) =>
+    req<{
+      url: string;
+      urls?: string[];
+      libraries?: Array<{ url: string; label: string; enabled?: boolean; total: number; categoryCounts: Record<string, number> }>;
+      connected: boolean;
+      categoryCounts?: Record<string, number>;
+      total?: number;
+    }>('/api/subtitle-cloud/connect', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url, append }),
+    }),
+  removeCloudUrl: (url: string) =>
+    req<{
+      url: string;
+      urls?: string[];
+      libraries?: Array<{ url: string; label: string; enabled?: boolean; total: number; categoryCounts: Record<string, number> }>;
+      connected: boolean;
+      categoryCounts?: Record<string, number>;
+      total?: number;
+    }>('/api/subtitle-cloud/remove', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ url }),
     }),
+  toggleCloudUrl: (url: string, enabled: boolean) =>
+    req<{
+      url: string;
+      urls?: string[];
+      libraries?: Array<{ url: string; label: string; enabled?: boolean; total: number; categoryCounts: Record<string, number> }>;
+      connected: boolean;
+      categoryCounts?: Record<string, number>;
+      total?: number;
+    }>('/api/subtitle-cloud/toggle', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url, enabled }),
+    }),
+  syncCloudLibraries: () =>
+    req<{
+      url: string;
+      urls?: string[];
+      libraries?: Array<{ url: string; label: string; enabled?: boolean; total: number; categoryCounts: Record<string, number> }>;
+      connected: boolean;
+      categoryCounts?: Record<string, number>;
+      total?: number;
+    }>('/api/subtitle-cloud/sync', { method: 'POST' }),
   disconnectCloud: () => req('/api/subtitle-cloud/disconnect', { method: 'POST' }),
-  fetchCloudCatalog: (params: { cat?: string; sort?: string; q?: string; offset?: number; limit?: number }) => {
+  fetchCloudCatalog: (params: { cat?: string; sort?: string; q?: string; offset?: number; limit?: number; priority?: string }) => {
     const sp = new URLSearchParams();
     if (params.cat) sp.set('cat', params.cat);
     if (params.sort) sp.set('sort', params.sort);
     if (params.q) sp.set('q', params.q);
     if (params.offset !== undefined) sp.set('offset', String(params.offset));
     if (params.limit !== undefined) sp.set('limit', String(params.limit));
+    if (params.priority) sp.set('priority', params.priority);
     return req<{ ok: boolean; total: number; category_counts?: Record<string, number>; items: Array<Record<string, unknown>> }>(
       `/api/subtitle-cloud/catalog?${sp.toString()}`
     );
@@ -222,7 +272,7 @@ export const api = {
   composeEdition: (payload: {
     projectId?: string;
     editionName?: string;
-    videoUrl: string;
+    videoUrl?: string;
     audioUrl?: string;
     bgmUrl?: string;
     scriptText?: string;
@@ -230,10 +280,16 @@ export const api = {
     subtitlePos?: { x: number; y: number; scale: number };
     overlayUrls?: string[];
     animationOverlay?: { url: string; x: number; y: number; scale: number };
+    animationOverlays?: Array<{ url: string; x: number; y: number; scale: number; motion?: Record<string, unknown> }>;
+    videoAdjust?: Record<string, number>;
+    videoLayout?: { x: number; y: number; wPct: number; hPct: number };
+    videoCrop?: { xPct: number; zoom: number };
+    watermark?: Record<string, unknown>;
+    transparentWebm?: boolean;
     resolution?: string;
     aspectRatio?: string;
   }) =>
-    req<{ ok: boolean; outputUrl: string; assetId: string }>('/api/factory/compose-edition', {
+    req<{ ok: boolean; outputUrl: string; assetId: string; format?: string }>('/api/factory/compose-edition', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
@@ -302,4 +358,61 @@ export const api = {
     req<PromptTemplate>('/api/prompts', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) }),
   deletePrompt: (id: string) => req(`/api/prompts/${id}`, { method: 'DELETE' }),
   backupDb: () => req<{ ok: boolean; backupFile: string }>('/api/system/backup', { method: 'POST' }),
+
+  // Texts / Videos management & URL import
+  updateFactoryText: (docId: string, patch: Record<string, unknown>) =>
+    req<Record<string, unknown>>(`/api/factory/texts/${docId}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch),
+    }),
+  deleteFactoryText: (docId: string) => req(`/api/factory/texts/${docId}`, { method: 'DELETE' }),
+  batchDeleteFactoryTexts: (ids: string[]) =>
+    req<{ ok: boolean; deleted: number }>('/api/factory/texts/batch-delete', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ids }),
+    }),
+  deleteFactoryVideo: (vidId: string) => req(`/api/factory/videos/${vidId}`, { method: 'DELETE' }),
+  batchDeleteFactoryVideos: (ids: string[]) =>
+    req<{ ok: boolean; deleted: number }>('/api/factory/videos/batch-delete', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ids }),
+    }),
+  importFactoryVideoUrl: (projectId: string, url: string) =>
+    req<{ ok: boolean; item: Record<string, unknown> }>(`/api/factory/projects/${projectId}/videos/import-url`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url }),
+    }),
+
+  // Origin 1:1 Subtitle Bundle
+  getCloudOriginBundle: () => req<{ code: string; fontsJson: string; baseUrl: string }>('/api/subtitle-cloud/origin-bundle'),
+
+  // ElevenLabs TTS
+  getElevenLabsConfig: () => req<{ connected: boolean; maskedKey: string }>('/api/voice/elevenlabs/config'),
+  saveElevenLabsConfig: (apiKey: string) =>
+    req<{ connected: boolean; maskedKey: string }>('/api/voice/elevenlabs/config', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ apiKey }),
+    }),
+  listElevenLabsVoices: () =>
+    req<{ voices: Array<{ voice_id: string; public_owner_id?: string; name: string; category?: string; labels?: Record<string, string>; preview_url?: string }> }>(
+      '/api/voice/elevenlabs/voices'
+    ),
+  searchElevenLabsSharedVoices: (q: string) =>
+    req<{ voices: Array<{ voice_id: string; public_owner_id?: string; name: string; category?: string; labels?: Record<string, string>; preview_url?: string }> }>(
+      `/api/voice/elevenlabs/shared-voices?q=${encodeURIComponent(q)}`
+    ),
+  synthesizeElevenLabs: (payload: { text: string; voiceId: string; publicOwnerId?: string; voiceName?: string; modelId?: string; projectId?: string; textDocId?: string }) =>
+    req<{ ok: boolean; audioId: string; assetId: string; url: string; originalName: string; duration: number; waveform: number[] }>(
+      '/api/voice/elevenlabs/tts',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      }
+    ),
 };

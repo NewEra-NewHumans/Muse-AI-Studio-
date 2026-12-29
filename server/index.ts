@@ -43,10 +43,22 @@ import {
   fetchCloudFonts,
   fetchCloudItem,
   fetchCloudPlan,
+  getOriginBundle,
   getSavedCloudConfig,
   importCloudItemToLocal,
+  removeSubtitleCloudUrl,
+  syncAllSubtitleClouds,
+  toggleSubtitleCloudUrl,
 } from './subtitleCloud.ts';
-import { listWindowsSapiVoices, synthesizeSpeech } from './voice.ts';
+import {
+  getElevenLabsConfig,
+  listElevenLabsVoices,
+  listWindowsSapiVoices,
+  saveElevenLabsKey,
+  searchElevenLabsSharedVoices,
+  synthesizeElevenLabsSpeech,
+  synthesizeSpeech,
+} from './voice.ts';
 
 const app = express();
 const PORT = Number(process.env.PORT ?? 3100);
@@ -912,17 +924,45 @@ app.post('/api/factory/projects/:id/texts/bulk', (req, res) => {
 });
 
 app.patch('/api/factory/texts/:docId', (req, res) => {
-  const { task_code, title, body, language } = req.body ?? {};
+  const { task_code, title, body, language, is_starred, script_type, paired_audio_id } = req.body ?? {};
   const now = new Date().toISOString();
   sqlite
-    .prepare('UPDATE text_documents SET task_code = COALESCE(?, task_code), title = COALESCE(?, title), body = COALESCE(?, body), language = COALESCE(?, language), updated_at = ? WHERE id = ?')
-    .run(task_code ?? null, title ?? null, body ?? null, language ?? null, now, req.params.docId);
+    .prepare(
+      `UPDATE text_documents SET
+        task_code = COALESCE(?, task_code),
+        title = COALESCE(?, title),
+        body = COALESCE(?, body),
+        language = COALESCE(?, language),
+        is_starred = COALESCE(?, is_starred),
+        script_type = COALESCE(?, script_type),
+        paired_audio_id = COALESCE(?, paired_audio_id),
+        updated_at = ?
+       WHERE id = ?`
+    )
+    .run(
+      task_code ?? null,
+      title ?? null,
+      body ?? null,
+      language ?? null,
+      typeof is_starred === 'number' || typeof is_starred === 'boolean' ? (is_starred ? 1 : 0) : null,
+      script_type ?? null,
+      paired_audio_id ?? null,
+      now,
+      req.params.docId
+    );
   res.json(sqlite.prepare('SELECT * FROM text_documents WHERE id = ?').get(req.params.docId));
 });
 
 app.delete('/api/factory/texts/:docId', (req, res) => {
   sqlite.prepare('DELETE FROM text_documents WHERE id = ?').run(req.params.docId);
   res.json({ ok: true });
+});
+
+app.post('/api/factory/texts/batch-delete', (req, res) => {
+  const ids = Array.isArray(req.body?.ids) ? (req.body.ids as string[]).filter((x) => typeof x === 'string') : [];
+  const del = sqlite.prepare('DELETE FROM text_documents WHERE id = ?');
+  for (const id of ids) del.run(id);
+  res.json({ ok: true, deleted: ids.length });
 });
 
 // Factory Audio Assets
@@ -1089,6 +1129,139 @@ app.post('/api/factory/projects/:id/videos/upload', upload.array('files', 100), 
   }
 });
 
+app.delete('/api/factory/videos/:vidId', (req, res) => {
+  sqlite.prepare('DELETE FROM video_assets WHERE id = ?').run(req.params.vidId);
+  res.json({ ok: true });
+});
+
+app.post('/api/factory/videos/batch-delete', (req, res) => {
+  const ids = Array.isArray(req.body?.ids) ? (req.body.ids as string[]).filter((x) => typeof x === 'string') : [];
+  const del = sqlite.prepare('DELETE FROM video_assets WHERE id = ?');
+  for (const id of ids) del.run(id);
+  res.json({ ok: true, deleted: ids.length });
+});
+
+app.post('/api/factory/projects/:id/videos/import-url', async (req, res) => {
+  try {
+    const rawUrl = String(req.body?.url || '').trim();
+    if (!rawUrl) return res.status(400).json({ error: '请输入视频链接' });
+    let parsed: URL;
+    try {
+      parsed = new URL(/^https?:\/\//i.test(rawUrl) ? rawUrl : `https://${rawUrl}`);
+    } catch {
+      return res.status(400).json({ error: '链接格式无效' });
+    }
+    const host = parsed.hostname.toLowerCase();
+    if (host === 'localhost' || host === '127.0.0.1' || host === '169.254.169.254' || host.endsWith('.internal')) {
+      return res.status(400).json({ error: '禁止访问内部网络地址' });
+    }
+
+    let downloadUrl = parsed.toString();
+    let displayName = path.basename(parsed.pathname) || `link-video-${Date.now()}.mp4`;
+
+    // Google Drive share link -> direct download URL
+    const gdMatch = downloadUrl.match(/drive\.google\.com\/(?:file\/d\/|open\?id=|uc\?.*id=)([A-Za-z0-9_-]{10,})/i);
+    if (gdMatch) {
+      const fileId = gdMatch[1];
+      downloadUrl = `https://drive.google.com/uc?export=download&id=${fileId}`;
+      displayName = `GDrive-${fileId.slice(0, 10)}.mp4`;
+    }
+
+    // Pexels video page -> resolve redirect from /download/video/<id>/ (supports /zh-cn/video/ etc.)
+    const pexelsPageMatch = downloadUrl.match(/pexels\.com\/(?:[a-z-]+\/)?video\/(?:[a-z0-9-]*-)?(\d+)/i);
+    if (pexelsPageMatch && !downloadUrl.includes('.mp4')) {
+      const pid = pexelsPageMatch[1];
+      const probeResp = await fetch(`https://www.pexels.com/download/video/${pid}/`, {
+        method: 'GET',
+        redirect: 'manual',
+        headers: { 'User-Agent': 'Mozilla/5.0' },
+        signal: AbortSignal.timeout(15000),
+      });
+      const loc = probeResp.headers.get('location');
+      if (loc && /^https?:\/\//i.test(loc)) {
+        downloadUrl = loc;
+        displayName = `Pexels-${pid}.mp4`;
+      } else {
+        return res.status(400).json({ error: '未能解析该 Pexels 视频链接，请确认视频公开或粘贴直达 MP4 链接' });
+      }
+    }
+
+    const resp = await fetch(downloadUrl, {
+      headers: { 'User-Agent': 'Mozilla/5.0' },
+      signal: AbortSignal.timeout(60000),
+    });
+    if (!resp.ok) {
+      return res.status(400).json({ error: `拉取视频失败 (HTTP ${resp.status})，请确认链接公开可访问` });
+    }
+    const ctype = (resp.headers.get('content-type') || '').toLowerCase();
+    if (ctype.includes('text/html') && gdMatch) {
+      return res.status(400).json({ error: 'Google Drive 链接需要大文件确认或未设为「知道链接的任何人可查看」' });
+    }
+
+    const extMatch = displayName.match(/\.(mp4|mov|webm|mkv|avi)$/i);
+    const ext = extMatch ? extMatch[0].toLowerCase() : '.mp4';
+    if (!displayName.toLowerCase().endsWith(ext)) displayName += ext;
+    const outName = `url-${Date.now()}-${Math.random().toString(36).slice(2, 6)}${ext}`;
+    const outPath = path.join(MEDIA_DIR, outName);
+    const buf = Buffer.from(await resp.arrayBuffer());
+    if (buf.length < 1024) {
+      return res.status(400).json({ error: '下载的文件过小或不是有效视频' });
+    }
+    fs.writeFileSync(outPath, buf);
+
+    const reg = await registerAssetFile({
+      filePath: outPath,
+      name: displayName,
+      url: `/media/${outName}`,
+      kind: 'video',
+      folder: `factory-${req.params.id}`,
+      sourceModule: 'factory-url',
+      tags: ['链接导入'],
+    });
+    const meta = JSON.parse(reg.asset.metadata_json || '{}');
+    const vid = `vid-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const now = new Date().toISOString();
+    sqlite
+      .prepare(
+        `INSERT INTO video_assets (id, project_id, asset_id, code, original_name, category, duration, width, height, aspect_ratio, fps, has_audio, source_url, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        vid,
+        String(req.params.id),
+        reg.asset.id,
+        '',
+        displayName,
+        '其他',
+        reg.asset.duration,
+        reg.asset.width ?? 0,
+        reg.asset.height ?? 0,
+        meta.aspectRatio || '',
+        reg.asset.fps ?? 0,
+        reg.asset.has_audio,
+        rawUrl,
+        now
+      );
+
+    res.json({
+      ok: true,
+      item: {
+        id: vid,
+        asset_id: reg.asset.id,
+        original_name: displayName,
+        url: reg.asset.url,
+        thumbnail_url: reg.asset.thumbnail_url,
+        duration: reg.asset.duration,
+        width: reg.asset.width ?? 0,
+        height: reg.asset.height ?? 0,
+        source_url: rawUrl,
+      },
+    });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : '链接导入视频失败' });
+  }
+});
+
 // Smart Matching & Reviews
 app.post('/api/factory/projects/:id/match', (req, res) => {
   const results = runSmartMatching(req.params.id);
@@ -1206,6 +1379,63 @@ app.post('/api/voice/synthesize', async (req, res) => {
   }
 });
 
+// ElevenLabs TTS
+app.get('/api/voice/elevenlabs/config', (_req, res) => {
+  res.json(getElevenLabsConfig());
+});
+
+app.post('/api/voice/elevenlabs/config', (req, res) => {
+  const cfg = saveElevenLabsKey(String(req.body?.apiKey || ''));
+  res.json(cfg);
+});
+
+app.get('/api/voice/elevenlabs/voices', async (_req, res) => {
+  try {
+    const voices = await listElevenLabsVoices();
+    res.json({ voices });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : '获取 ElevenLabs 音色失败' });
+  }
+});
+
+app.get('/api/voice/elevenlabs/shared-voices', async (req, res) => {
+  try {
+    const q = String(req.query?.q || '');
+    const voices = await searchElevenLabsSharedVoices(q, 30);
+    res.json({ voices });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : '搜索共享音色库失败' });
+  }
+});
+
+app.post('/api/voice/elevenlabs/tts', async (req, res) => {
+  try {
+    const { text, voiceId, publicOwnerId, voiceName, modelId, projectId, textDocId } = req.body ?? {};
+    const out = await synthesizeElevenLabsSpeech({
+      text: String(text || ''),
+      voiceId: String(voiceId || ''),
+      publicOwnerId: publicOwnerId ? String(publicOwnerId) : undefined,
+      voiceName: voiceName ? String(voiceName) : undefined,
+      modelId: modelId ? String(modelId) : undefined,
+      projectId: projectId ? String(projectId) : undefined,
+      textDocId: textDocId ? String(textDocId) : undefined,
+    });
+    res.json({ ok: true, ...out });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'ElevenLabs 配音失败' });
+  }
+});
+
+// Origin 1:1 Subtitle Renderer Bundle
+app.get('/api/subtitle-cloud/origin-bundle', async (_req, res) => {
+  try {
+    const bundle = await getOriginBundle();
+    res.json(bundle);
+  } catch (err) {
+    res.status(502).json({ error: err instanceof Error ? err.message : '获取原站渲染内核失败' });
+  }
+});
+
 // Remote Subtitle & Effect Cloud + Local Templates
 app.get('/api/subtitle-cloud/config', (_req, res) => {
   res.json(getSavedCloudConfig());
@@ -1213,10 +1443,29 @@ app.get('/api/subtitle-cloud/config', (_req, res) => {
 
 app.post('/api/subtitle-cloud/connect', async (req, res) => {
   try {
-    const cfg = await connectSubtitleCloud(String(req.body?.url || ''));
+    const cfg = await connectSubtitleCloud(String(req.body?.url || ''), Boolean(req.body?.append));
     res.json(cfg);
   } catch (err) {
     res.status(400).json({ error: err instanceof Error ? err.message : '连接资源库失败' });
+  }
+});
+
+app.post('/api/subtitle-cloud/remove', (req, res) => {
+  const cfg = removeSubtitleCloudUrl(String(req.body?.url || ''));
+  res.json(cfg);
+});
+
+app.post('/api/subtitle-cloud/toggle', (req, res) => {
+  const cfg = toggleSubtitleCloudUrl(String(req.body?.url || ''), Boolean(req.body?.enabled));
+  res.json(cfg);
+});
+
+app.post('/api/subtitle-cloud/sync', async (_req, res) => {
+  try {
+    const cfg = await syncAllSubtitleClouds();
+    res.json(cfg);
+  } catch (err) {
+    res.status(502).json({ error: err instanceof Error ? err.message : '同步资源库失败' });
   }
 });
 
@@ -1227,13 +1476,14 @@ app.post('/api/subtitle-cloud/disconnect', (_req, res) => {
 
 app.get('/api/subtitle-cloud/catalog', async (req, res) => {
   try {
-    const { cat, sort, q, offset, limit } = req.query as Record<string, string>;
+    const { cat, sort, q, offset, limit, priority } = req.query as Record<string, string>;
     const data = await fetchCloudCatalog({
       cat,
       sort,
       q,
       offset: offset ? Number(offset) : 0,
       limit: limit ? Number(limit) : 24,
+      priority: priority || undefined,
     });
     res.json(data);
   } catch (err) {
@@ -1447,35 +1697,62 @@ app.post('/api/factory/compose-edition', async (req, res) => {
       subtitlePos = { x: 50, y: 68, scale: 100 },
       overlayUrls = [],
       animationOverlay,
+      animationOverlays = [],
+      videoAdjust,
+      videoLayout,
+      videoCrop,
+      watermark,
+      transparentWebm = false,
       resolution = '1080p',
       aspectRatio = '9:16',
     } = req.body ?? {};
-    if (!videoUrl) return res.status(400).json({ error: '请先为该版本选择或导入视频素材' });
+    if (!transparentWebm && !videoUrl) return res.status(400).json({ error: '请先为该版本选择或导入视频素材' });
 
-    const videoPath = resolveMediaFile(String(videoUrl));
+    const videoPath = videoUrl ? resolveMediaFile(String(videoUrl)) : undefined;
     const audioPath = audioUrl ? resolveMediaFile(String(audioUrl)) : undefined;
     const bgmPath = bgmUrl ? resolveMediaFile(String(bgmUrl)) : undefined;
-    const probe = audioPath ? await probeMedia(audioPath) : await probeMedia(videoPath);
+    const probe = audioPath ? await probeMedia(audioPath) : videoPath ? await probeMedia(videoPath) : { duration: 6 };
     const cues = String(scriptText).trim() ? buildSubtitleCuesFromText(String(scriptText), probe.duration || 6) : [];
-    const overlays: Array<{ filePath: string; opacity: number; scale: number; x?: number; y?: number }> = (
-      Array.isArray(overlayUrls) ? overlayUrls : []
-    )
+    const overlays: Array<{
+      filePath: string;
+      opacity: number;
+      scale: number;
+      x?: number;
+      y?: number;
+      motion?: {
+        kind: 'none' | 'from-left' | 'from-right' | 'from-top' | 'from-bottom' | 'fade' | 'zoom' | 'drop-bounce' | 'path';
+        durationSec?: number;
+        delaySec?: number;
+        points?: Array<{ dx: number; dy: number }>;
+      };
+    }> = (Array.isArray(overlayUrls) ? overlayUrls : [])
       .filter((u): u is string => typeof u === 'string' && u.startsWith('/media/'))
       .map((u) => ({ filePath: resolveMediaFile(u), opacity: 0.92, scale: 1 }));
-    if (animationOverlay && typeof animationOverlay.url === 'string' && animationOverlay.url.startsWith('/media/')) {
-      const ax = Math.max(0.05, Math.min(0.95, Number(animationOverlay.x ?? 50) / 100));
-      const ay = Math.max(0.05, Math.min(0.95, Number(animationOverlay.y ?? 34) / 100));
-      const ascale = Math.max(0.1, Math.min(1.2, 0.42 * (Number(animationOverlay.scale ?? 100) / 100)));
-      overlays.push({
-        filePath: resolveMediaFile(animationOverlay.url),
-        opacity: 1,
-        x: ax,
-        y: ay,
-        scale: ascale,
-      });
+
+    const animList = Array.isArray(animationOverlays) && animationOverlays.length > 0
+      ? animationOverlays
+      : animationOverlay
+      ? [animationOverlay]
+      : [];
+
+    for (const anim of animList.slice(0, 20)) {
+      if (anim && typeof anim.url === 'string' && anim.url.startsWith('/media/')) {
+        const ax = Math.max(0.05, Math.min(0.95, Number(anim.x ?? 50) / 100));
+        const ay = Math.max(0.05, Math.min(0.95, Number(anim.y ?? 34) / 100));
+        const ascale = Math.max(0.1, Math.min(1.5, 0.42 * (Number(anim.scale ?? 100) / 100)));
+        overlays.push({
+          filePath: resolveMediaFile(anim.url),
+          opacity: 1,
+          x: ax,
+          y: ay,
+          scale: ascale,
+          motion: anim.motion,
+        });
+      }
     }
 
-    const outName = `edition-${Date.now()}-${Math.random().toString(36).slice(2, 5)}.mp4`;
+    const ext = transparentWebm ? 'webm' : 'mp4';
+    const outName = `edition-${Date.now()}-${Math.random().toString(36).slice(2, 5)}.${ext}`;
     const outPath = path.join(MEDIA_DIR, outName);
     await composeFactoryVideo({
       videoPath,
@@ -1490,6 +1767,11 @@ app.post('/api/factory/compose-edition', async (req, res) => {
         scalePercent: Number(subtitlePos?.scale ?? 100),
       },
       overlays,
+      videoAdjust,
+      videoLayout,
+      videoCrop,
+      watermark,
+      transparentWebm: Boolean(transparentWebm),
       resolution,
       aspectRatio,
       outputPath: outPath,
@@ -1497,15 +1779,15 @@ app.post('/api/factory/compose-edition', async (req, res) => {
 
     const reg = await registerAssetFile({
       filePath: outPath,
-      name: `${editionName}.mp4`,
+      name: `${editionName}.${ext}`,
       url: `/media/${outName}`,
       kind: 'video',
       folder: `factory-${projectId}`,
       sourceModule: 'factory',
-      tags: ['制作框导出', editionName],
+      tags: ['制作框导出', editionName, ...(transparentWebm ? ['透明WebM'] : [])],
       deduplicate: false,
     });
-    res.json({ ok: true, outputUrl: reg.asset.url, assetId: reg.asset.id });
+    res.json({ ok: true, outputUrl: reg.asset.url, assetId: reg.asset.id, format: ext });
   } catch (err) {
     res.status(400).json({ error: err instanceof Error ? err.message : '合成失败' });
   }
