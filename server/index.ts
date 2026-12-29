@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import multer from 'multer';
 import * as XLSX from 'xlsx';
+import { assertPublicUrlWithDns, fetchSafeExternal } from './security.ts';
 import { runAgentChat, testAgentConnection, type AgentConfig } from './agent.ts';
 import { listAssets, registerAssetFile } from './assets.ts';
 import { triggerBatchJobRunner } from './batchRunner.ts';
@@ -1147,13 +1148,9 @@ app.post('/api/factory/projects/:id/videos/import-url', async (req, res) => {
     if (!rawUrl) return res.status(400).json({ error: '请输入视频链接' });
     let parsed: URL;
     try {
-      parsed = new URL(/^https?:\/\//i.test(rawUrl) ? rawUrl : `https://${rawUrl}`);
-    } catch {
-      return res.status(400).json({ error: '链接格式无效' });
-    }
-    const host = parsed.hostname.toLowerCase();
-    if (host === 'localhost' || host === '127.0.0.1' || host === '169.254.169.254' || host.endsWith('.internal')) {
-      return res.status(400).json({ error: '禁止访问内部网络地址' });
+      parsed = await assertPublicUrlWithDns(/^https?:\/\//i.test(rawUrl) ? rawUrl : `https://${rawUrl}`);
+    } catch (err) {
+      return res.status(400).json({ error: err instanceof Error ? err.message : '链接格式无效或受限' });
     }
 
     let downloadUrl = parsed.toString();
@@ -1179,6 +1176,7 @@ app.post('/api/factory/projects/:id/videos/import-url', async (req, res) => {
       });
       const loc = probeResp.headers.get('location');
       if (loc && /^https?:\/\//i.test(loc)) {
+        await assertPublicUrlWithDns(loc);
         downloadUrl = loc;
         displayName = `Pexels-${pid}.mp4`;
       } else {
@@ -1186,9 +1184,10 @@ app.post('/api/factory/projects/:id/videos/import-url', async (req, res) => {
       }
     }
 
-    const resp = await fetch(downloadUrl, {
+    const { response: resp } = await fetchSafeExternal(downloadUrl, {
       headers: { 'User-Agent': 'Mozilla/5.0' },
-      signal: AbortSignal.timeout(60000),
+      maxBytes: 500 * 1024 * 1024,
+      timeoutMs: 60000,
     });
     if (!resp.ok) {
       return res.status(400).json({ error: `拉取视频失败 (HTTP ${resp.status})，请确认链接公开可访问` });

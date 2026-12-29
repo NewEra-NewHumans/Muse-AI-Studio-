@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { registerAssetFile } from './assets.ts';
 import { getSetting, MEDIA_DIR, setSetting, sqlite, SUBTITLE_CACHE_DIR } from './db.ts';
+import { assertPublicHostname } from './security.ts';
 
 const HEADERS = {
   'User-Agent': 'vn-sub-cli/4.5',
@@ -79,10 +80,7 @@ export function normalizeCloudBaseUrl(rawUrl: string): string {
   if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
     throw new Error(`不支持的协议: ${parsed.protocol}`);
   }
-  const host = parsed.hostname.toLowerCase();
-  if (host === '169.254.169.254' || host === 'metadata.google.internal') {
-    throw new Error('禁止访问内部保留地址');
-  }
+  assertPublicHostname(parsed.hostname);
   return parsed.origin;
 }
 

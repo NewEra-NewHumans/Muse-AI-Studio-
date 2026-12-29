@@ -40,13 +40,22 @@ function findFreePort(preferred = 3100) {
   });
 }
 
+function escapeHtml(str) {
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 function buildLoadingHtml(title, subtitle) {
   return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><style>
     body{margin:0;height:100vh;display:flex;align-items:center;justify-content:center;background:#09090b;color:#f4f4f5;font-family:system-ui,-apple-system,sans-serif;}
     .card{width:420px;padding:28px;border-radius:20px;background:linear-gradient(135deg,#0d1f1d,#11131a,#231f12);border:1px solid #27272a;box-shadow:0 24px 64px rgba(0,0,0,.6);}
     h1{margin:0 0 8px;font-size:22px;background:linear-gradient(90deg,#fff,#6ee7b7);-webkit-background-clip:text;-webkit-text-fill-color:transparent;}
     p{margin:0;font-size:13px;color:#a1a1aa;line-height:1.5;word-break:break-all;}
-  </style></head><body><div class="card"><h1>${title}</h1><p>${subtitle}</p></div></body></html>`;
+  </style></head><body><div class="card"><h1>${escapeHtml(title)}</h1><p>${escapeHtml(subtitle)}</p></div></body></html>`;
 }
 
 function startBackendServer(port) {
@@ -116,6 +125,7 @@ function createWindow() {
     webPreferences: {
       nodeIntegration: false,
       contextIsolation: true,
+      sandbox: true,
       preload: path.join(__dirname, 'preload.cjs'),
     },
   });
@@ -589,24 +599,10 @@ app.whenReady().then(async () => {
   const ready = await waitForServer(port);
   if (mainWindow && !mainWindow.isDestroyed()) {
     if (ready) {
-      mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-  mainWindow.webContents.on('will-navigate', (event, targetUrl) => {
-    if (!targetUrl.startsWith('http://127.0.0.1:') && !targetUrl.startsWith('data:text/html')) {
-      event.preventDefault();
-    }
-  });
-
-  mainWindow.loadURL(`http://127.0.0.1:${port}`);
+      mainWindow.loadURL(`http://127.0.0.1:${port}`);
     } else {
       const msg = serverLogs.trim() || '本地服务未能及时就绪，请检查日志。';
-      mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-  mainWindow.webContents.on('will-navigate', (event, targetUrl) => {
-    if (!targetUrl.startsWith('http://127.0.0.1:') && !targetUrl.startsWith('data:text/html')) {
-      event.preventDefault();
-    }
-  });
-
-  mainWindow.loadURL(
+      mainWindow.loadURL(
         'data:text/html;charset=utf-8,' +
           encodeURIComponent(buildLoadingHtml('Muse AI Studio 启动失败', msg))
       );
