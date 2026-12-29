@@ -48,8 +48,8 @@ export function VideoAdjustModal({
   onClose: () => void;
 }) {
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
-      <div className="w-full max-w-2xl rounded-2xl border border-zinc-700 bg-zinc-900 p-5 text-xs text-zinc-100 shadow-2xl">
+    <div className="pointer-events-none fixed inset-y-0 left-[355px] right-0 z-50 flex items-center justify-center bg-black/35 p-4 xl:left-[390px]">
+      <div className="pointer-events-auto w-full max-w-2xl rounded-2xl border border-zinc-700 bg-zinc-900 p-5 text-xs text-zinc-100 shadow-2xl">
         <div className="mb-3 flex items-center justify-between gap-2">
           <div className="truncate font-semibold text-sm">
             ☀ 调节视频 <span className="text-zinc-400 text-xs">{editionName} · {videoName || '当前视频'}</span>

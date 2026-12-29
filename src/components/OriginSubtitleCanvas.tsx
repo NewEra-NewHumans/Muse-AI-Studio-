@@ -152,34 +152,55 @@ export function OriginSubtitleCanvas({
     if (!canvas || !visible || !kernelReady || !bridge) return;
 
     const rawStyle = ((item?.style as Record<string, unknown>) || styleObj || {}) as Record<string, unknown>;
-    const rawParams = ((rawStyle.raw_style_params as Record<string, unknown>) || rawStyle) as Record<string, unknown>;
+    const baseRawParams = ((rawStyle.raw_style_params as Record<string, unknown>) || rawStyle) as Record<string, unknown>;
+    const cleanCustom = customText ? customText.trim() : '';
+    const rawParams = cleanCustom
+      ? {
+          ...baseRawParams,
+          text: cleanCustom,
+          sample_text: cleanCustom,
+          sample_text_tl: cleanCustom,
+          sample_text_vi: cleanCustom,
+          sample_text_my: cleanCustom,
+        }
+      : baseRawParams;
+    const effectiveStyle = cleanCustom
+      ? {
+          ...rawStyle,
+          text: cleanCustom,
+          sample_text: cleanCustom,
+          sample_text_tl: cleanCustom,
+          sample_text_vi: cleanCustom,
+          sample_text_my: cleanCustom,
+        }
+      : rawStyle;
     const fontsMap = window.__vnFontsMap || {};
     const t = animate ? animTime : timeSec;
 
     try {
       const cat = String(item?.category || '');
       const code = String(item?.id || '');
-      const isAdvent = String(rawStyle.engine || '') === 'advent-1' && Boolean(rawStyle.selection);
+      const isAdvent = String(effectiveStyle.engine || '') === 'advent-1' && Boolean(effectiveStyle.selection);
       const isOverlay =
         cat === '覆层' ||
         cat === '滚动字幕' ||
         code.startsWith('O-') ||
-        Array.isArray(rawStyle.layers);
+        Array.isArray(effectiveStyle.layers);
 
-      const mergedAdj: Record<string, unknown> | null = adjust || customText
+      const mergedAdj: Record<string, unknown> | null = adjust || cleanCustom
         ? {
             ...(adjust || {}),
-            ...(customText ? { customText, text: customText } : {}),
+            ...(cleanCustom ? { customText: cleanCustom, previewText: cleanCustom, text: cleanCustom } : {}),
           }
         : null;
 
       if (isAdvent && window.Advent?.draw) {
-        window.Advent.draw(canvas, rawStyle, t, 'vi', mergedAdj);
+        window.Advent.draw(canvas, effectiveStyle, t, 'vi', mergedAdj);
       } else if (isOverlay && bridge.drawVkOverlayPreviewFrame) {
-        bridge.ensureOverlayFontsLoaded?.(rawStyle, fontsMap);
-        bridge.drawVkOverlayPreviewFrame(canvas, rawStyle, mergedAdj, t, fontsMap);
+        bridge.ensureOverlayFontsLoaded?.(effectiveStyle, fontsMap);
+        bridge.drawVkOverlayPreviewFrame(canvas, effectiveStyle, mergedAdj, t, fontsMap);
       } else if (bridge.drawVkSubtitlePreviewFrame) {
-        const fam = String(rawParams.font_family || (rawStyle.typography as Record<string, unknown>)?.font_family || '');
+        const fam = String(rawParams.font_family || (effectiveStyle.typography as Record<string, unknown>)?.font_family || '');
         if (fam) bridge.ensureFontLoaded?.(fam, fontsMap);
         bridge.drawVkSubtitlePreviewFrame(canvas, rawParams, mergedAdj, t, isStaticThumb && !animate);
       }

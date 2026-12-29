@@ -89,7 +89,7 @@ export function WatermarkModal({
                   style={{
                     left: `${value.xPct}%`,
                     top: `${value.yPct}%`,
-                    transform: 'translate(-50%, -50%)',
+                    transform: `translate(-${value.xPct}%, -${value.yPct}%)`,
                     fontFamily: value.fontFamily,
                     fontSize: `${Math.round(11 * (value.scalePct / 100))}px`,
                     opacity: value.opacityPct / 100,
@@ -233,8 +233,8 @@ export function WatermarkModal({
               </div>
               <input
                 type="range"
-                min={5}
-                max={95}
+                min={0}
+                max={100}
                 value={value.xPct}
                 onChange={(e) => onChange({ ...value, xPct: Number(e.target.value) })}
                 className="w-full accent-amber-500"
@@ -248,8 +248,8 @@ export function WatermarkModal({
               </div>
               <input
                 type="range"
-                min={5}
-                max={95}
+                min={0}
+                max={100}
                 value={value.yPct}
                 onChange={(e) => onChange({ ...value, yPct: Number(e.target.value) })}
                 className="w-full accent-amber-500"

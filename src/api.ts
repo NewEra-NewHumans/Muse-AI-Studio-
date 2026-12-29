@@ -279,6 +279,7 @@ export const api = {
     subtitleStyle?: Record<string, unknown>;
     subtitlePos?: { x: number; y: number; scale: number };
     overlayUrls?: string[];
+    borderOverlay?: { url: string; x?: number; y?: number; scale?: number };
     animationOverlay?: { url: string; x: number; y: number; scale: number };
     animationOverlays?: Array<{ url: string; x: number; y: number; scale: number; motion?: Record<string, unknown> }>;
     videoAdjust?: Record<string, number>;

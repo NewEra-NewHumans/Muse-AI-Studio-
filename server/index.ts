@@ -28,6 +28,7 @@ import {
   checkFfmpegHealth,
   composeFactoryVideo,
   dubVideoAudio,
+  ensureBrowserCompatibleMp4,
   extractAudioWaveform,
   extractLastFrame,
   mergeVideoClips,
@@ -63,7 +64,13 @@ import {
 
 const app = express();
 const PORT = Number(process.env.PORT ?? 3100);
-const APP_VERSION = '1.0.0';
+let APP_VERSION = '1.1.5';
+try {
+  const pkg = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'package.json'), 'utf8')) as { version?: string };
+  if (pkg.version) APP_VERSION = pkg.version;
+} catch {
+  // fallback
+}
 
 const ALLOWED_ORIGINS = new Set(
   (process.env.CORS_ORIGINS ?? `http://127.0.0.1:${PORT},http://localhost:${PORT},http://127.0.0.1:5173,http://localhost:5173`)
@@ -174,6 +181,39 @@ app.get('/api/health', async (_req, res) => {
     storageBytes: calcDirSizeBytes(DATA_DIR),
     time: new Date().toISOString(),
   });
+});
+
+app.get('/api/system/latest-release', async (_req, res) => {
+  try {
+    const resp = await fetch('https://api.github.com/repos/NewEra-NewHumans/Muse-AI-Studio-/releases/latest', {
+      headers: { 'User-Agent': 'Muse-AI-Studio-Updater', Accept: 'application/vnd.github+json' },
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!resp.ok) return res.status(502).json({ ok: false, error: `HTTP ${resp.status}` });
+    const rel = (await resp.json()) as {
+      tag_name?: string;
+      body?: string;
+      html_url?: string;
+      assets?: Array<{ name?: string; size?: number; browser_download_url?: string }>;
+    };
+    const latestVersion = String(rel.tag_name || '').replace(/^v/i, '').trim();
+    const assets = Array.isArray(rel.assets) ? rel.assets : [];
+    const winExe = assets.find((a) => String(a.name || '').endsWith('.exe'));
+    const macDmg = assets.find((a) => String(a.name || '').endsWith('.dmg'));
+    const preferred = process.platform === 'darwin' ? macDmg || winExe : winExe || macDmg;
+    const sizeMb = preferred?.size ? (preferred.size / (1024 * 1024)).toFixed(1) : undefined;
+    res.json({
+      ok: true,
+      currentVersion: APP_VERSION,
+      latestVersion,
+      notes: rel.body || '',
+      sizeMb,
+      releaseUrl: rel.html_url || 'https://github.com/NewEra-NewHumans/Muse-AI-Studio-/releases',
+      downloadUrl: preferred?.browser_download_url || rel.html_url,
+    });
+  } catch (err) {
+    res.status(502).json({ ok: false, error: err instanceof Error ? err.message : '检查更新失败' });
+  }
 });
 
 app.get('/api/dashboard/summary', (_req, res) => {
@@ -1156,12 +1196,19 @@ app.post('/api/factory/projects/:id/videos/import-url', async (req, res) => {
     let downloadUrl = parsed.toString();
     let displayName = path.basename(parsed.pathname) || `link-video-${Date.now()}.mp4`;
 
-    // Google Drive share link -> direct download URL
+    // Google Drive share link -> direct download URL (handles large-file confirm bypass)
     const gdMatch = downloadUrl.match(/drive\.google\.com\/(?:file\/d\/|open\?id=|uc\?.*id=)([A-Za-z0-9_-]{10,})/i);
     if (gdMatch) {
       const fileId = gdMatch[1];
-      downloadUrl = `https://drive.google.com/uc?export=download&id=${fileId}`;
+      downloadUrl = `https://drive.usercontent.google.com/download?id=${fileId}&export=download&confirm=t`;
       displayName = `GDrive-${fileId.slice(0, 10)}.mp4`;
+    }
+
+    // Dropbox share link -> force raw download
+    if (/dropbox\.com/i.test(parsed.hostname)) {
+      const u = new URL(downloadUrl);
+      u.searchParams.set('dl', '1');
+      downloadUrl = u.toString();
     }
 
     // Pexels video page -> resolve redirect from /download/video/<id>/ (supports /zh-cn/video/ etc.)
@@ -1184,7 +1231,7 @@ app.post('/api/factory/projects/:id/videos/import-url', async (req, res) => {
       }
     }
 
-    const { response: resp } = await fetchSafeExternal(downloadUrl, {
+    let { response: resp } = await fetchSafeExternal(downloadUrl, {
       headers: { 'User-Agent': 'Mozilla/5.0' },
       maxBytes: 500 * 1024 * 1024,
       timeoutMs: 60000,
@@ -1192,26 +1239,50 @@ app.post('/api/factory/projects/:id/videos/import-url', async (req, res) => {
     if (!resp.ok) {
       return res.status(400).json({ error: `拉取视频失败 (HTTP ${resp.status})，请确认链接公开可访问` });
     }
-    const ctype = (resp.headers.get('content-type') || '').toLowerCase();
+    let ctype = (resp.headers.get('content-type') || '').toLowerCase();
     if (ctype.includes('text/html') && gdMatch) {
-      return res.status(400).json({ error: 'Google Drive 链接需要大文件确认或未设为「知道链接的任何人可查看」' });
+      const htmlText = await resp.text();
+      const actionMatch = htmlText.match(/action="(https:\/\/drive\.usercontent\.google\.com\/download[^"]*)"/i);
+      const confirmMatch = htmlText.match(/name="confirm"\s+value="([^"]+)"/i);
+      const uuidMatch = htmlText.match(/name="uuid"\s+value="([^"]+)"/i);
+      if (actionMatch || confirmMatch) {
+        const retryUrl = new URL(actionMatch ? actionMatch[1].replace(/&amp;/g, '&') : `https://drive.usercontent.google.com/download?id=${gdMatch[1]}&export=download`);
+        retryUrl.searchParams.set('id', gdMatch[1]);
+        retryUrl.searchParams.set('export', 'download');
+        retryUrl.searchParams.set('confirm', confirmMatch?.[1] || 't');
+        if (uuidMatch?.[1]) retryUrl.searchParams.set('uuid', uuidMatch[1]);
+        const retryRes = await fetchSafeExternal(retryUrl.toString(), {
+          headers: { 'User-Agent': 'Mozilla/5.0' },
+          maxBytes: 500 * 1024 * 1024,
+          timeoutMs: 60000,
+        });
+        resp = retryRes.response;
+        ctype = (resp.headers.get('content-type') || '').toLowerCase();
+      }
+      if (ctype.includes('text/html')) {
+        return res.status(400).json({ error: 'Google Drive 链接未设为「知道链接的任何人可查看」或已被限流，请确认权限后重试' });
+      }
+    } else if (ctype.includes('text/html')) {
+      return res.status(400).json({ error: '该链接返回的是网页而不是视频文件，请粘贴视频直链或 Pexels / Google Drive 公开分享链接' });
     }
 
     const extMatch = displayName.match(/\.(mp4|mov|webm|mkv|avi)$/i);
     const ext = extMatch ? extMatch[0].toLowerCase() : '.mp4';
     if (!displayName.toLowerCase().endsWith(ext)) displayName += ext;
     const outName = `url-${Date.now()}-${Math.random().toString(36).slice(2, 6)}${ext}`;
-    const outPath = path.join(MEDIA_DIR, outName);
+    const rawOutPath = path.join(MEDIA_DIR, outName);
     const buf = Buffer.from(await resp.arrayBuffer());
     if (buf.length < 1024) {
       return res.status(400).json({ error: '下载的文件过小或不是有效视频' });
     }
-    fs.writeFileSync(outPath, buf);
+    fs.writeFileSync(rawOutPath, buf);
+    const outPath = await ensureBrowserCompatibleMp4(rawOutPath);
+    const finalOutName = path.basename(outPath);
 
     const reg = await registerAssetFile({
       filePath: outPath,
       name: displayName,
-      url: `/media/${outName}`,
+      url: `/media/${finalOutName}`,
       kind: 'video',
       folder: `factory-${req.params.id}`,
       sourceModule: 'factory-url',
@@ -1695,6 +1766,7 @@ app.post('/api/factory/compose-edition', async (req, res) => {
       subtitleStyle = {},
       subtitlePos = { x: 50, y: 68, scale: 100 },
       overlayUrls = [],
+      borderOverlay,
       animationOverlay,
       animationOverlays = [],
       videoAdjust,
@@ -1727,6 +1799,16 @@ app.post('/api/factory/compose-edition', async (req, res) => {
     }> = (Array.isArray(overlayUrls) ? overlayUrls : [])
       .filter((u): u is string => typeof u === 'string' && u.startsWith('/media/'))
       .map((u) => ({ filePath: resolveMediaFile(u), opacity: 0.92, scale: 1 }));
+
+    if (borderOverlay && typeof borderOverlay.url === 'string' && borderOverlay.url.startsWith('/media/')) {
+      overlays.push({
+        filePath: resolveMediaFile(borderOverlay.url),
+        opacity: 0.92,
+        x: Math.max(0.05, Math.min(0.95, Number(borderOverlay.x ?? 50) / 100)),
+        y: Math.max(0.05, Math.min(0.95, Number(borderOverlay.y ?? 50) / 100)),
+        scale: Math.max(0.3, Math.min(1.8, Number(borderOverlay.scale ?? 100) / 100)),
+      });
+    }
 
     const animList = Array.isArray(animationOverlays) && animationOverlays.length > 0
       ? animationOverlays

@@ -562,10 +562,17 @@ app.whenReady().then(async () => {
       mainWindow.webContents.send('muse:update-status', payload);
     }
   };
-  autoUpdater.autoDownload = true;
+  autoUpdater.autoDownload = false;
   autoUpdater.autoInstallOnAppQuit = true;
   autoUpdater.on('checking-for-update', () => sendUpdateStatus({ status: 'checking' }));
-  autoUpdater.on('update-available', (info) => sendUpdateStatus({ status: 'available', version: info?.version }));
+  autoUpdater.on('update-available', (info) =>
+    sendUpdateStatus({
+      status: 'available',
+      version: info?.version,
+      notes: typeof info?.releaseNotes === 'string' ? info.releaseNotes : undefined,
+      sizeMb: info?.files?.[0]?.size ? (info.files[0].size / (1024 * 1024)).toFixed(1) : undefined,
+    })
+  );
   autoUpdater.on('update-not-available', () => sendUpdateStatus({ status: 'not-available' }));
   autoUpdater.on('download-progress', (p) => sendUpdateStatus({ status: 'downloading', percent: Math.round(p?.percent || 0) }));
   autoUpdater.on('update-downloaded', (info) => sendUpdateStatus({ status: 'downloaded', version: info?.version }));
@@ -580,6 +587,17 @@ app.whenReady().then(async () => {
       return { ok: true, version: res?.updateInfo?.version };
     } catch (err) {
       return { ok: false, message: err instanceof Error ? err.message : '检查更新失败' };
+    }
+  });
+  ipcMain.handle('muse:download-update', async () => {
+    if (!app.isPackaged) {
+      return { ok: false, message: '当前为开发源码运行模式' };
+    }
+    try {
+      await autoUpdater.downloadUpdate();
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, message: err instanceof Error ? err.message : '下载更新失败' };
     }
   });
   ipcMain.handle('muse:install-update', () => {

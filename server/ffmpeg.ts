@@ -62,6 +62,8 @@ export interface MediaProbeResult {
   fps?: number;
   aspectRatio?: string;
   hasAudio: boolean;
+  videoCodec?: string;
+  pixFmt?: string;
 }
 
 function calcAspectRatio(w?: number, h?: number): string | undefined {
@@ -100,10 +102,46 @@ export async function probeMedia(filePath: string): Promise<MediaProbeResult> {
       fps,
       aspectRatio: calcAspectRatio(width, height),
       hasAudio: Boolean(audioStream),
+      videoCodec: typeof videoStream?.codec_name === 'string' ? videoStream.codec_name.toLowerCase() : undefined,
+      pixFmt: typeof videoStream?.pix_fmt === 'string' ? videoStream.pix_fmt.toLowerCase() : undefined,
     };
   } catch {
     return { duration: 0, hasAudio: false };
   }
+}
+
+/**
+ * Ensures an imported video is H.264 yuv420p MP4 so Chromium/Electron never plays it as a black screen.
+ */
+export async function ensureBrowserCompatibleMp4(inputPath: string): Promise<string> {
+  const probe = await probeMedia(inputPath);
+  const ext = path.extname(inputPath).toLowerCase();
+  const codecOk = probe.videoCodec === 'h264';
+  const pixOk = !probe.pixFmt || probe.pixFmt === 'yuv420p' || probe.pixFmt === 'yuvj420p';
+  if (codecOk && pixOk && ext === '.mp4') {
+    return inputPath;
+  }
+  const dir = path.dirname(inputPath);
+  const base = path.basename(inputPath, ext);
+  const compatPath = path.join(dir, `${base}-h264.mp4`);
+  await execFileAsync(
+    FFMPEG_BIN,
+    [
+      '-y',
+      '-i', inputPath,
+      '-c:v', 'libx264',
+      '-preset', 'ultrafast',
+      '-crf', '20',
+      '-pix_fmt', 'yuv420p',
+      '-c:a', 'aac',
+      '-b:a', '128k',
+      '-movflags', '+faststart',
+      compatPath,
+    ],
+    { timeout: 180000, maxBuffer: 20 * 1024 * 1024 }
+  );
+  try { fs.unlinkSync(inputPath); } catch { /* ignore */ }
+  return compatPath;
 }
 
 export async function extractThumbnail(videoPath: string, outputFilename: string): Promise<string> {
@@ -776,8 +814,8 @@ export async function composeFactoryVideo(opts: FactoryComposeOptions): Promise<
       let xExpr = 'w-tw-28';
       let yExpr = '28';
       if (wm?.xPct !== undefined && wm?.yPct !== undefined) {
-        xExpr = `W*${(wm.xPct / 100).toFixed(3)}-tw/2`;
-        yExpr = `H*${(wm.yPct / 100).toFixed(3)}-th/2`;
+        xExpr = `(W-tw)*${(wm.xPct / 100).toFixed(3)}`;
+        yExpr = `(H-th)*${(wm.yPct / 100).toFixed(3)}`;
       } else {
         const pos = wm?.position || 'top-right';
         const posMap: Record<string, { x: string; y: string }> = {
@@ -846,7 +884,7 @@ export async function composeFactoryVideo(opts: FactoryComposeOptions): Promise<
     args.push(
       '-t', String(targetDuration),
       '-c:v', 'libx264',
-      '-preset', 'veryfast',
+      '-preset', 'ultrafast',
       '-b:v', bitrate,
       '-c:a', 'aac',
       '-b:a', '192k',

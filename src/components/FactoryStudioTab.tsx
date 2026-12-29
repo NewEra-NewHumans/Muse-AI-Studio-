@@ -68,6 +68,7 @@ export interface StudioEdition {
   borderCode?: string;
   borderName?: string;
   borderUrl?: string;
+  borderPos?: { x: number; y: number; scale: number };
   particleCode?: string;
   particleName?: string;
   particleUrl?: string;
@@ -372,7 +373,7 @@ export function FactoryStudioTab({
   ]);
   const [activeEdId, setActiveEdId] = useState('ed-1');
   const [activeLayerId, setActiveLayerId] = useState<string | null>(null);
-  const [activeLayerMode, setActiveLayerMode] = useState<'video' | 'subtitle' | 'element' | 'watermark'>('subtitle');
+  const [activeLayerMode, setActiveLayerMode] = useState<'video' | 'subtitle' | 'element' | 'border' | 'watermark'>('subtitle');
   const [resTab, setResTab] = useState<ResourceTab>('subtitle');
 
   // Modals & Drawers
@@ -434,7 +435,7 @@ export function FactoryStudioTab({
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
   const [dragMode, setDragMode] = useState<
-    null | 'video' | 'video-w' | 'video-h' | 'video-scale' | 'sub' | 'sub-resize' | 'anim' | 'anim-resize' | 'wm'
+    null | 'video' | 'video-w' | 'video-h' | 'video-scale' | 'sub' | 'sub-resize' | 'anim' | 'anim-resize' | 'border' | 'border-resize' | 'wm'
   >(null);
   const dragOriginRef = useRef<{ clientX: number; clientY: number; scale: number; wPct?: number; hPct?: number }>({
     clientX: 0,
@@ -442,6 +443,14 @@ export function FactoryStudioTab({
     scale: 100,
   });
   const [exporting, setExporting] = useState(false);
+  const [exportPickerOpen, setExportPickerOpen] = useState(false);
+  const [exportProgress, setExportProgress] = useState<{
+    current: number;
+    total: number;
+    currentName: string;
+    percent: number;
+  } | null>(null);
+  const exportCancelRef = useRef(false);
 
   const activeEd = editions.find((e) => e.id === activeEdId) ?? editions[0];
 
@@ -532,6 +541,26 @@ export function FactoryStudioTab({
   }, [cloudConnected, cloudSavedUrl]);
 
   const cloudLibKey = cloudLibraries.map((l) => `${l.url}:${l.enabled !== false}:${l.total}`).join('|');
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Delete' && e.key !== 'Backspace') return;
+      const tag = (document.activeElement?.tagName || '').toLowerCase();
+      if (tag === 'input' || tag === 'textarea' || tag === 'select' || (document.activeElement as HTMLElement)?.isContentEditable) return;
+      if (activeLayerMode === 'element') {
+        const layers = activeEd.animationLayers ?? [];
+        const target = layers.find((l) => l.id === activeLayerId) || layers[0];
+        if (!target) return;
+        e.preventDefault();
+        const rest = layers.filter((l) => l.id !== target.id);
+        updateActiveEd({ animationLayers: rest });
+        setActiveLayerId(rest[0]?.id || null);
+        showToast(`已删除动画元素「${target.code}」`);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [activeLayerMode, activeLayerId, activeEd.animationLayers]);
 
   useEffect(() => {
     if (cloudConnected && CLOUD_TABS.has(resTab)) {
@@ -664,6 +693,14 @@ export function FactoryStudioTab({
       updateActiveEd({ videoLayout: { ...curVid, wPct: factor, hPct: factor } });
     } else if (dragMode === 'wm') {
       setWatermark((w) => ({ ...w, xPct: x, yPct: y }));
+    } else if (dragMode === 'border') {
+      const cur = activeEd.borderPos ?? { x: 50, y: 50, scale: 100 };
+      updateActiveEd({ borderPos: { ...cur, x, y } });
+    } else if (dragMode === 'border-resize') {
+      const delta = e.clientX - dragOriginRef.current.clientX + (e.clientY - dragOriginRef.current.clientY);
+      const nextScale = Math.max(40, Math.min(200, Math.round(dragOriginRef.current.scale + delta * 0.5)));
+      const cur = activeEd.borderPos ?? { x: 50, y: 50, scale: 100 };
+      updateActiveEd({ borderPos: { ...cur, scale: nextScale } });
     } else if (dragMode === 'sub') {
       updateActiveEd({ subtitlePos: { ...activeEd.subtitlePos, x, y } });
     } else if (dragMode === 'anim') {
@@ -732,11 +769,24 @@ export function FactoryStudioTab({
   const exportEditionsList = async (targets: StudioEdition[], transparentWebm = false) => {
     const valid = transparentWebm ? targets : targets.filter((e) => e.videoUrl);
     if (valid.length === 0) return showToast('请先为目标版本选择视频素材');
+    exportCancelRef.current = false;
+    setExportPickerOpen(false);
     setExporting(true);
+    setExportProgress({ current: 0, total: valid.length, currentName: valid[0].name, percent: 8 });
     try {
       let okCount = 0;
-      for (const ed of valid) {
-        const overlayUrls = [ed.borderUrl, ed.particleUrl].filter((u): u is string => Boolean(u));
+      let firstDownloadUrl = '';
+      let firstDownloadName = '';
+      for (let idx = 0; idx < valid.length; idx++) {
+        if (exportCancelRef.current) break;
+        const ed = valid[idx];
+        setExportProgress({
+          current: idx,
+          total: valid.length,
+          currentName: ed.name,
+          percent: Math.round(((idx + 0.15) / valid.length) * 100),
+        });
+        const overlayUrls = [ed.particleUrl].filter((u): u is string => Boolean(u));
         const anims =
           ed.animationLayers && ed.animationLayers.length > 0
             ? ed.animationLayers.map((l) => ({
@@ -766,6 +816,7 @@ export function FactoryStudioTab({
           subtitleStyle: ed.subtitleStyle,
           subtitlePos: ed.subtitlePos,
           overlayUrls,
+          borderOverlay: ed.borderUrl ? { url: ed.borderUrl, ...(ed.borderPos ?? { x: 50, y: 50, scale: 100 }) } : undefined,
           animationOverlays: anims,
           videoAdjust: ed.videoAdjust as unknown as Record<string, number> | undefined,
           videoLayout: ed.videoLayout,
@@ -782,18 +833,39 @@ export function FactoryStudioTab({
               : x
           )
         );
+        if (!firstDownloadUrl) {
+          firstDownloadUrl = res.outputUrl;
+          firstDownloadName = `${ed.name}${transparentWebm ? '-透明字幕底.webm' : '.mp4'}`;
+        }
         okCount++;
+        setExportProgress({
+          current: okCount,
+          total: valid.length,
+          currentName: ed.name,
+          percent: Math.round((okCount / valid.length) * 100),
+        });
       }
       onReloadProject();
-      showToast(
-        transparentWebm
-          ? `已导出 ${okCount} 版透明 WebM（可直接在 Canva 中叠加）！`
-          : `导出完成：已生成 ${okCount} 版 MP4！`
-      );
+      if (exportCancelRef.current) {
+        showToast(`已取消导出（已完成 ${okCount} 版）`);
+      } else {
+        if (valid.length === 1 && firstDownloadUrl) {
+          const a = document.createElement('a');
+          a.href = firstDownloadUrl;
+          a.download = firstDownloadName;
+          a.click();
+        }
+        showToast(
+          transparentWebm
+            ? `已导出 ${okCount} 版透明 WebM（可直接在 Canva 中叠加）！`
+            : `导出完成：已生成 ${okCount} 版 MP4！`
+        );
+      }
     } catch (err) {
       showToast(err instanceof Error ? err.message : '导出失败');
     } finally {
       setExporting(false);
+      setExportProgress(null);
     }
   };
 
@@ -854,33 +926,82 @@ export function FactoryStudioTab({
           </button>
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5">
-          {activeEd.exportedUrl && (
-            <a href={activeEd.exportedUrl} download={`${activeEd.name}.mp4`} className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-1 text-[11px] text-emerald-300">
-              <Download className="h-3 w-3" /> 下载当前 MP4
-            </a>
-          )}
-          {activeEd.exportedWebmUrl && (
-            <a href={activeEd.exportedWebmUrl} download={`${activeEd.name}-透明字幕底.webm`} className="inline-flex items-center gap-1 rounded-lg border border-sky-500/40 bg-sky-500/15 px-2.5 py-1 text-[11px] text-sky-300">
-              <Download className="h-3 w-3" /> 下载透明 WebM
-            </a>
-          )}
+        <div className="relative flex flex-wrap items-center gap-1.5">
           <button
             type="button"
             disabled={exporting}
             onClick={() => exportEditionsList([activeEd], false)}
-            className="inline-flex items-center gap-1 rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1 text-[11px] font-medium text-zinc-100 hover:bg-zinc-800 disabled:opacity-50"
+            className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/40 bg-emerald-600/20 px-2.5 py-1 text-[11px] font-medium text-emerald-200 hover:bg-emerald-600/30 disabled:opacity-50"
+            title="渲染当前这一版并自动下载 MP4"
           >
-            <Download className="h-3 w-3 text-sky-400" /> 单独导出
+            <Download className="h-3 w-3 text-emerald-400" /> 导出当前版 MP4
           </button>
-          <button
-            type="button"
-            disabled={exporting || selectedExportCount === 0}
-            onClick={() => exportEditionsList(editions.filter((e) => e.selectedForExport), false)}
-            className="inline-flex items-center gap-1 rounded-lg border border-violet-500/40 bg-violet-600/20 px-2.5 py-1 text-[11px] font-medium text-violet-200 hover:bg-violet-600/30 disabled:opacity-40"
-          >
-            <Download className="h-3 w-3" /> 自选导出 ({selectedExportCount})
-          </button>
+          <div className="relative">
+            <button
+              type="button"
+              disabled={exporting}
+              onClick={() => setExportPickerOpen((v) => !v)}
+              className="inline-flex items-center gap-1 rounded-lg border border-violet-500/40 bg-violet-600/20 px-2.5 py-1 text-[11px] font-medium text-violet-200 hover:bg-violet-600/30 disabled:opacity-40"
+            >
+              <Download className="h-3 w-3" /> 自选导出 ({selectedExportCount}/{editions.length})
+            </button>
+            {exportPickerOpen && (
+              <div className="absolute right-0 top-full z-40 mt-1.5 w-60 rounded-2xl border border-zinc-700 bg-zinc-900 p-3 text-xs shadow-2xl space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="font-semibold text-zinc-100">选要导出的版 ({selectedExportCount}/{editions.length})</span>
+                  <button type="button" onClick={() => setExportPickerOpen(false)} className="text-zinc-400 hover:text-white">
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+                <div className="max-h-44 space-y-1 overflow-y-auto pr-0.5">
+                  {editions.map((ed) => (
+                    <label key={ed.id} className="flex cursor-pointer items-center justify-between rounded-lg border border-zinc-800 bg-zinc-950/70 px-2.5 py-1.5 hover:border-zinc-700">
+                      <span className="flex items-center gap-2">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(ed.selectedForExport)}
+                          onChange={() =>
+                            setEditions((prev) =>
+                              prev.map((x) => (x.id === ed.id ? { ...x, selectedForExport: !x.selectedForExport } : x))
+                            )
+                          }
+                          className="h-3.5 w-3.5 accent-amber-500"
+                        />
+                        <span className="text-zinc-200">{ed.name}</span>
+                      </span>
+                      <span className={`text-[10px] ${ed.videoUrl ? 'text-emerald-400' : 'text-zinc-500'}`}>
+                        {ed.videoUrl ? '已配视频' : '未选视频'}
+                      </span>
+                    </label>
+                  ))}
+                </div>
+                <div className="flex gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setEditions((p) => p.map((x) => ({ ...x, selectedForExport: true })))}
+                    className="flex-1 rounded-lg border border-zinc-700 py-1 text-[10px] text-zinc-300 hover:bg-zinc-800"
+                  >
+                    全选
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setEditions((p) => p.map((x) => ({ ...x, selectedForExport: false })))}
+                    className="flex-1 rounded-lg border border-zinc-700 py-1 text-[10px] text-zinc-300 hover:bg-zinc-800"
+                  >
+                    全不选
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  disabled={selectedExportCount === 0}
+                  onClick={() => exportEditionsList(editions.filter((e) => e.selectedForExport), false)}
+                  className="w-full rounded-xl bg-amber-600 py-1.5 text-xs font-semibold text-white hover:bg-amber-500 disabled:opacity-40"
+                >
+                  开始导出 ({selectedExportCount} 版)
+                </button>
+              </div>
+            )}
+          </div>
           <button
             type="button"
             disabled={exporting}
@@ -897,7 +1018,7 @@ export function FactoryStudioTab({
             className="inline-flex items-center gap-1 rounded-lg bg-amber-600 px-3 py-1 text-[11px] font-semibold text-white hover:bg-amber-500 disabled:opacity-50"
           >
             {exporting ? <Loader2 className="h-3 w-3 animate-spin" /> : <Download className="h-3 w-3" />}
-            {exporting ? '合成中...' : `批量导出 (${editions.length})`}
+            {exporting ? '合成导出中...' : `全部导出 (${editions.length} 版)`}
           </button>
         </div>
       </div>
@@ -1057,13 +1178,57 @@ export function FactoryStudioTab({
               <div className="flex h-full items-center justify-center text-zinc-500">请从右侧选择视频素材</div>
             )}
 
-            {activeEd.borderUrl && (
-              activeEd.borderUrl.endsWith('.webm') ? (
-                <video src={activeEd.borderUrl} autoPlay loop muted className="pointer-events-none absolute inset-0 h-full w-full object-fill opacity-90" />
-              ) : (
-                <img src={activeEd.borderUrl} alt="border" className="pointer-events-none absolute inset-0 h-full w-full object-fill opacity-90" />
-              )
-            )}
+            {activeEd.borderUrl && (() => {
+              const bp = activeEd.borderPos ?? { x: 50, y: 50, scale: 100 };
+              const isBorderActive = activeLayerMode === 'border';
+              return (
+                <div
+                  onPointerDown={(e) => {
+                    if (activeLayerMode === 'border') {
+                      e.stopPropagation();
+                      setDragMode('border');
+                    }
+                  }}
+                  onWheel={(e) => {
+                    if (activeLayerMode !== 'border') return;
+                    e.preventDefault();
+                    e.stopPropagation();
+                    const nextScale = Math.max(40, Math.min(200, bp.scale + (e.deltaY < 0 ? 6 : -6)));
+                    updateActiveEd({ borderPos: { ...bp, scale: nextScale } });
+                  }}
+                  style={{
+                    left: `${bp.x}%`,
+                    top: `${bp.y}%`,
+                    width: '100%',
+                    height: '100%',
+                    transform: `translate(-50%, -50%) scale(${bp.scale / 100})`,
+                  }}
+                  className={`absolute ${
+                    isBorderActive
+                      ? 'z-20 cursor-move border border-dashed border-fuchsia-400/90'
+                      : 'pointer-events-none z-10'
+                  }`}
+                  title="拖动调整边框位置，滚轮或右下角缩放边框"
+                >
+                  {activeEd.borderUrl.endsWith('.webm') ? (
+                    <video src={activeEd.borderUrl} autoPlay loop muted className="pointer-events-none h-full w-full object-fill opacity-90" />
+                  ) : (
+                    <img src={activeEd.borderUrl} alt="border" className="pointer-events-none h-full w-full object-fill opacity-90" />
+                  )}
+                  {isBorderActive && (
+                    <div
+                      onPointerDown={(e) => {
+                        e.stopPropagation();
+                        dragOriginRef.current = { clientX: e.clientX, clientY: e.clientY, scale: bp.scale };
+                        setDragMode('border-resize');
+                      }}
+                      title="拖动右下角放大/缩小边框"
+                      className="absolute bottom-2 right-2 h-4 w-4 cursor-nwse-resize rounded-sm border border-zinc-950 bg-fuchsia-400 shadow"
+                    />
+                  )}
+                </div>
+              );
+            })()}
             {activeEd.particleUrl && (
               activeEd.particleUrl.endsWith('.webm') ? (
                 <video src={activeEd.particleUrl} autoPlay loop muted className="pointer-events-none absolute inset-0 h-full w-full object-cover opacity-75 mix-blend-screen" />
@@ -1141,17 +1306,34 @@ export function FactoryStudioTab({
                       <img src={layer.url} alt={layer.name} className="pointer-events-none h-full w-full object-contain" />
                     )}
                     {isActiveLayer && (
-                      <div
-                        onPointerDown={(e) => {
-                          e.stopPropagation();
-                          setActiveLayerMode('element');
-                          setActiveLayerId(layer.id);
-                          dragOriginRef.current = { clientX: e.clientX, clientY: e.clientY, scale: layer.scale };
-                          setDragMode('anim-resize');
-                        }}
-                        title="拖动右下角放大/缩小"
-                        className="absolute -bottom-1.5 -right-1.5 h-3.5 w-3.5 cursor-nwse-resize rounded-sm border border-zinc-950 bg-sky-400 shadow"
-                      />
+                      <>
+                        <button
+                          type="button"
+                          onPointerDown={(e) => e.stopPropagation()}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            const nextLayers = (activeEd.animationLayers ?? []).filter((l) => l.id !== layer.id);
+                            updateActiveEd({ animationLayers: nextLayers });
+                            setActiveLayerId(nextLayers[0]?.id || null);
+                            showToast(`已删除动画元素「${layer.code}」`);
+                          }}
+                          title="删除此动画元素（也可按 Delete 键）"
+                          className="absolute -right-2 -top-2 flex h-5 w-5 items-center justify-center rounded-full border border-zinc-950 bg-rose-600 text-white shadow hover:bg-rose-500"
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+                        <div
+                          onPointerDown={(e) => {
+                            e.stopPropagation();
+                            setActiveLayerMode('element');
+                            setActiveLayerId(layer.id);
+                            dragOriginRef.current = { clientX: e.clientX, clientY: e.clientY, scale: layer.scale };
+                            setDragMode('anim-resize');
+                          }}
+                          title="拖动右下角放大/缩小"
+                          className="absolute -bottom-1.5 -right-1.5 h-3.5 w-3.5 cursor-nwse-resize rounded-sm border border-zinc-950 bg-sky-400 shadow"
+                        />
+                      </>
                     )}
                   </div>
                 </div>
@@ -1169,7 +1351,7 @@ export function FactoryStudioTab({
                 style={{
                   left: `${watermark.xPct}%`,
                   top: `${watermark.yPct}%`,
-                  transform: 'translate(-50%, -50%)',
+                  transform: `translate(-${watermark.xPct}%, -${watermark.yPct}%)`,
                   fontFamily: watermark.fontFamily,
                   fontSize: `${Math.round(13 * (watermark.scalePct / 100))}px`,
                   opacity: watermark.opacityPct / 100,
@@ -1194,6 +1376,7 @@ export function FactoryStudioTab({
                     { id: 'video', label: '视频' },
                     { id: 'subtitle', label: '字幕' },
                     { id: 'element', label: '元素' },
+                    ...(activeEd.borderUrl ? [{ id: 'border', label: '边框' }] : []),
                     ...(watermark.text.trim() ? [{ id: 'watermark', label: '水印' }] : []),
                   ] as Array<{ id: typeof activeLayerMode; label: string }>).map((m) => (
                     <button
@@ -2028,7 +2211,8 @@ export function FactoryStudioTab({
               const dur = pa ? Math.round(pa.duration) : 0;
               if (t.script_type === 'long') return true;
               if (t.script_type === 'short') return false;
-              return dur > 60 || t.body.length > 120 || t.body.trim().split(/\s+/).filter(Boolean).length > 25;
+              const wordCount = t.body.trim().split(/\s+/).filter(Boolean).length;
+              return dur > 45 || t.body.length > 260 || wordCount > 65;
             };
             const shortTexts = sortStarred(texts.filter((t) => !isLongDoc(t)));
             const longTexts = sortStarred(texts.filter((t) => isLongDoc(t)));
@@ -2194,7 +2378,7 @@ export function FactoryStudioTab({
                   <div className="rounded-2xl border border-zinc-800 bg-zinc-900/50 p-3 space-y-2 max-h-[540px] overflow-y-auto">
                     <div className="flex items-center justify-between border-b border-zinc-800 pb-1.5">
                       <span className="text-xs font-bold text-sky-300">短文案 ({shortTexts.length})</span>
-                      <span className="text-[10px] text-zinc-500">≤120字/≤25词</span>
+                      <span className="text-[10px] text-zinc-500">≤260字/≤65词/≤45秒</span>
                     </div>
                     {shortTexts.length === 0 ? (
                       <div className="py-8 text-center text-[11px] text-zinc-500">暂无短文案</div>
@@ -2456,7 +2640,7 @@ export function FactoryStudioTab({
                               type="button"
                               onMouseEnter={() => setHoveredCloudId(id)}
                               onMouseLeave={() => setHoveredCloudId((cur) => (cur === id ? null : cur))}
-                              onClick={() => handleSelectCloudItem(item, false)}
+                              onClick={() => handleSelectCloudItem(item, true)}
                               className={`group flex flex-col overflow-hidden rounded-2xl border text-left transition ${
                                 selected ? 'border-amber-500 ring-2 ring-amber-500/30 bg-zinc-900' : 'border-zinc-800 bg-zinc-900/70 hover:border-zinc-600'
                               }`}
@@ -2583,6 +2767,9 @@ export function FactoryStudioTab({
         <SubtitleEditorModal
           item={editingSubItem}
           initialStyle={activeEd.subtitleCode === String(editingSubItem.id) ? (activeEd.subtitleStyle as CustomSubtitleStyle) : undefined}
+          onLiveChange={(nextStyle) => {
+            updateActiveEd({ subtitleStyle: nextStyle as unknown as Record<string, unknown> });
+          }}
           onClose={() => setEditingSubItem(null)}
           onSave={async (customStyle) => {
             const imported = await api.importCloudItem(editingSubItem).catch(() => null);
@@ -2664,6 +2851,35 @@ export function FactoryStudioTab({
           }}
           onClose={() => setTextAudioModalOpen(false)}
         />
+      )}
+      {exportProgress && (
+        <div className="fixed bottom-5 right-5 z-50 w-80 rounded-2xl border border-amber-500/40 bg-zinc-900/95 p-4 text-xs text-zinc-100 shadow-2xl backdrop-blur">
+          <div className="mb-1.5 flex items-center justify-between">
+            <span className="font-semibold text-amber-300">
+              导出中 {exportProgress.current}/{exportProgress.total} 版
+            </span>
+            <span className="font-mono text-[11px] text-zinc-300">{exportProgress.percent}%</span>
+          </div>
+          <div className="mb-2 text-[11px] text-zinc-400">
+            正在合成：{exportProgress.currentName}（FFmpeg 渲染中，请勿关闭页面）
+          </div>
+          <div className="mb-3 h-2 w-full overflow-hidden rounded-full bg-zinc-800">
+            <div
+              className="h-full rounded-full bg-amber-500 transition-all duration-300"
+              style={{ width: `${exportProgress.percent}%` }}
+            />
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              exportCancelRef.current = true;
+              showToast('正在取消剩余导出任务...');
+            }}
+            className="w-full rounded-xl border border-zinc-700 bg-zinc-950 py-1.5 text-[11px] text-rose-300 hover:bg-zinc-800"
+          >
+            取消导出
+          </button>
+        </div>
       )}
     </div>
   );

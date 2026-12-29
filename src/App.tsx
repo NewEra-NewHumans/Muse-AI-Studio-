@@ -30,25 +30,86 @@ const NAV_ITEMS: Array<{ id: NavTab; label: string; enLabel: string; icon: typeo
 export function App() {
   const { activeTab, setActiveTab, toast, showToast, lang } = useMuseStore();
   const [health, setHealth] = useState<HealthInfo | null>(null);
-  const [updateInfo, setUpdateInfo] = useState<{ status: string; version?: string; percent?: number; message?: string } | null>(null);
+  const [updateInfo, setUpdateInfo] = useState<{
+    status: string;
+    version?: string;
+    percent?: number;
+    message?: string;
+    notes?: string;
+    sizeMb?: string;
+    releaseUrl?: string;
+    downloadUrl?: string;
+  } | null>(null);
+  const [updateModalOpen, setUpdateModalOpen] = useState(false);
+
+  const compareSemver = (a: string, b: string) => {
+    const pa = a.replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
+    const pb = b.replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
+    for (let i = 0; i < 3; i++) {
+      if ((pa[i] || 0) > (pb[i] || 0)) return 1;
+      if ((pa[i] || 0) < (pb[i] || 0)) return -1;
+    }
+    return 0;
+  };
+
+  const checkGithubReleaseFallback = async (curVer: string, manual = false) => {
+    try {
+      const resp = await fetch('/api/system/latest-release');
+      if (!resp.ok) return;
+      const data = (await resp.json()) as {
+        ok?: boolean;
+        latestVersion?: string;
+        notes?: string;
+        sizeMb?: string;
+        releaseUrl?: string;
+        downloadUrl?: string;
+      };
+      if (data.latestVersion && compareSemver(data.latestVersion, curVer) > 0) {
+        setUpdateInfo((prev) => ({
+          ...(prev || {}),
+          status: prev?.status === 'downloading' || prev?.status === 'downloaded' ? prev.status : 'available',
+          version: data.latestVersion,
+          notes: data.notes,
+          sizeMb: data.sizeMb,
+          releaseUrl: data.releaseUrl,
+          downloadUrl: data.downloadUrl,
+        }));
+        setUpdateModalOpen(true);
+      } else if (manual) {
+        showToast(`当前已是最新版本 v${curVer}`);
+      }
+    } catch {
+      if (manual) showToast('检查更新失败，请确认网络可访问 GitHub');
+    }
+  };
 
   useEffect(() => {
-    const refreshHealth = () => api.health().then(setHealth).catch(() => {});
-    refreshHealth();
+    const refreshHealth = () =>
+      api
+        .health()
+        .then((h) => {
+          setHealth(h);
+        })
+        .catch(() => {});
+    api
+      .health()
+      .then((h) => {
+        setHealth(h);
+        checkGithubReleaseFallback(h.version || '1.1.5', false);
+      })
+      .catch(() => {});
     const timer = setInterval(refreshHealth, 8000);
-    const unsub = window.museDesktop?.onUpdateStatus?.((data) => {
-      setUpdateInfo(data);
-      if (data.status === 'available' && data.version) {
-        showToast(`发现新版本 v${data.version}，正在后台自动下载...`);
-      } else if (data.status === 'downloaded' && data.version) {
-        showToast(`新版本 v${data.version} 已下载完成，可点击右上角重启更新`);
+    const unsub = window.museDesktop?.onUpdateStatus?.((data: { status: string; version?: string; percent?: number; message?: string; notes?: string; sizeMb?: string }) => {
+      setUpdateInfo((prev) => ({ ...(prev || {}), ...data }));
+      if (data.status === 'available' || data.status === 'downloaded') {
+        setUpdateModalOpen(true);
       }
     });
     return () => {
       clearInterval(timer);
       unsub?.();
     };
-  }, [showToast]);
+  }, []);
 
   const storageMb = health ? (health.storageBytes / (1024 * 1024)).toFixed(1) : '0.0';
 
@@ -121,15 +182,28 @@ export function App() {
           <button
             type="button"
             onClick={async () => {
-              if (!window.museDesktop?.checkForUpdates) return;
-              const res = await window.museDesktop.checkForUpdates();
-              if (!res.ok) showToast(res.message || '当前已是最新版本');
-              else showToast(res.version ? `正在检查更新 (远端最新 v${res.version})` : '当前已是最新版本');
+              if (updateInfo?.status === 'available' || updateInfo?.status === 'downloaded' || updateInfo?.status === 'downloading') {
+                setUpdateModalOpen(true);
+                return;
+              }
+              if (window.museDesktop?.checkForUpdates) {
+                const res = await window.museDesktop.checkForUpdates();
+                if (!res.ok) {
+                  await checkGithubReleaseFallback(health?.version || '1.1.5', true);
+                  return;
+                }
+              }
+              await checkGithubReleaseFallback(health?.version || '1.1.5', true);
             }}
             title="点击检查更新"
-            className="rounded-lg border border-zinc-800 bg-zinc-900 px-2 py-1 font-mono text-zinc-300 hover:border-zinc-700"
+            className={`rounded-lg border px-2 py-1 font-mono transition ${
+              updateInfo?.status === 'available' || updateInfo?.status === 'downloaded'
+                ? 'border-emerald-500/60 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25'
+                : 'border-zinc-800 bg-zinc-900 text-zinc-300 hover:border-zinc-700'
+            }`}
           >
-            v{health?.version ?? '1.1.0'}
+            v{health?.version ?? '1.1.5'}
+            {(updateInfo?.status === 'available' || updateInfo?.status === 'downloaded') && updateInfo.version ? ` → v${updateInfo.version}` : ''}
           </button>
           <button
             type="button"
@@ -151,6 +225,95 @@ export function App() {
         {activeTab === 'settings' && <SettingsView />}
 
         <SendToFactoryModal />
+
+        {updateModalOpen && updateInfo?.version && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
+            <div className="w-full max-w-md rounded-2xl border border-zinc-700 bg-zinc-900 p-5 text-xs text-zinc-100 shadow-2xl space-y-3.5">
+              <div className="flex items-start justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-base font-bold text-white">🎉 发现新版本，是否更新？</span>
+                  <span className="rounded-full border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-300">
+                    ✓ 最新版 v{updateInfo.version}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setUpdateModalOpen(false)}
+                  className="rounded-lg p-1 text-zinc-400 hover:bg-zinc-800 hover:text-white"
+                >
+                  ✕
+                </button>
+              </div>
+
+              <p className="text-xs leading-relaxed text-zinc-300">
+                最新正式版 <strong className="text-white">v{updateInfo.version}</strong> 已发布
+                {updateInfo.sizeMb ? ` · ${updateInfo.sizeMb} MB` : ''}，运行稳定可靠，是否立即升级？（不影响当前编辑）
+              </p>
+
+              {updateInfo.notes && (
+                <div className="max-h-32 overflow-y-auto whitespace-pre-wrap rounded-xl border border-zinc-800 bg-zinc-950 p-3 font-mono text-[11px] leading-relaxed text-zinc-300">
+                  {updateInfo.notes}
+                </div>
+              )}
+
+              {updateInfo.status === 'downloading' && (
+                <div className="space-y-1.5">
+                  <div className="flex justify-between text-[11px] text-sky-300">
+                    <span>正在后台下载更新包...</span>
+                    <span className="font-mono">{updateInfo.percent ?? 0}%</span>
+                  </div>
+                  <div className="h-2 w-full overflow-hidden rounded-full bg-zinc-800">
+                    <div
+                      className="h-full rounded-full bg-sky-500 transition-all duration-300"
+                      style={{ width: `${updateInfo.percent ?? 0}%` }}
+                    />
+                  </div>
+                </div>
+              )}
+
+              <div className="text-[11px] text-zinc-400">
+                若当前版本运行顺畅，也可稍后点击右上角「v{health?.version ?? '1.1.5'}」随时升级。
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setUpdateModalOpen(false)}
+                  className="rounded-xl border border-zinc-700 bg-zinc-800 px-4 py-2 text-xs font-medium text-zinc-200 hover:bg-zinc-700"
+                >
+                  暂不更新
+                </button>
+                {updateInfo.status === 'downloaded' ? (
+                  <button
+                    type="button"
+                    onClick={() => window.museDesktop?.installUpdate?.()}
+                    className="rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-500"
+                  >
+                    立即重启安装
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={updateInfo.status === 'downloading'}
+                    onClick={async () => {
+                      if (window.museDesktop?.downloadUpdate) {
+                        const r = await window.museDesktop.downloadUpdate();
+                        if (!r.ok && (updateInfo.downloadUrl || updateInfo.releaseUrl)) {
+                          window.open(updateInfo.downloadUrl || updateInfo.releaseUrl, '_blank');
+                        }
+                      } else if (updateInfo.downloadUrl || updateInfo.releaseUrl) {
+                        window.open(updateInfo.downloadUrl || updateInfo.releaseUrl, '_blank');
+                      }
+                    }}
+                    className="rounded-xl bg-sky-600 px-4 py-2 text-xs font-semibold text-white hover:bg-sky-500 disabled:opacity-50"
+                  >
+                    {updateInfo.status === 'downloading' ? '下载中...' : '立即更新'}
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
 
         {toast && (
           <div className="pointer-events-none fixed bottom-5 right-5 z-50 rounded-xl border border-emerald-500/40 bg-zinc-900/95 px-4 py-2.5 text-xs font-medium text-zinc-100 shadow-2xl backdrop-blur">

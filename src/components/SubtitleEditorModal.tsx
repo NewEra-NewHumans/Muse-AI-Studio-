@@ -4,10 +4,13 @@ import { useMuseStore } from '../store/useMuseStore';
 
 export interface CustomSubtitleStyle {
   fontFamily?: string;
+  bold?: boolean;
+  italic?: boolean;
   color?: string;
   highlightColor?: string;
   highlightBg?: string;
   scalePercent?: number;
+  wrapWidthPercent?: number;
   offsetXPercent?: number;
   offsetYPercent?: number;
   lineHeightPercent?: number;
@@ -24,6 +27,27 @@ export interface CustomSubtitleStyle {
   customCode?: string;
   raw?: Record<string, unknown>;
 }
+
+const FONT_PRESETS = [
+  { family: 'Playfair Display', desc: '时尚杂志大刊衬线 (Playfair)' },
+  { family: 'Prata', desc: '精致高对比刀锋衬线 (Prata)' },
+  { family: 'Oswald', desc: '硬核新闻窄体粗黑 (Oswald)' },
+  { family: 'Liberation Sans', desc: '标准清晰通用黑体 (Liberation Sans)' },
+  { family: 'Lora', desc: '温柔治愈书卷衬线 (Lora)' },
+  { family: 'Asap', desc: '紧凑利落窄黑体 (Asap)' },
+  { family: 'Montserrat', desc: '现代几何无衬线 (Montserrat)' },
+  { family: 'Be Vietnam Pro', desc: '越语/拉丁高可读黑体 (Be Vietnam Pro)' },
+  { family: 'Merriweather', desc: '经典稳重阅读衬线 (Merriweather)' },
+  { family: 'Nunito', desc: '圆润亲和卡通体 (Nunito)' },
+  { family: 'Plus Jakarta Sans', desc: '现代极简标题体 (Plus Jakarta Sans)' },
+  { family: 'Cinzel', desc: '史诗感古典罗马体 (Cinzel)' },
+  { family: 'Noto Sans', desc: '多语言通用黑体 (Noto Sans)' },
+  { family: 'Noto Serif', desc: '多语言典雅宋体 (Noto Serif)' },
+  { family: 'Pyidaungsu Bold', desc: '缅语标准粗体 (Pyidaungsu Bold)' },
+];
+
+const TEXT_SWATCHES = ['#FFFFFF', '#FEF08A', '#FDE047', '#1E293B', '#7C2D12', '#F472B6'];
+const HIGHLIGHT_SWATCHES = ['#FACC15', '#FB923C', '#38BDF8', '#4ADE80', '#F43F5E', '#A855F7'];
 
 function makeShortCode(seed: string): string {
   let h = 2166136261;
@@ -174,11 +198,13 @@ export function extractInitialSubtitleStyle(item: Record<string, unknown>): Cust
 export function SubtitleEditorModal({
   item,
   initialStyle,
+  onLiveChange,
   onClose,
   onSave,
 }: {
   item: Record<string, unknown>;
   initialStyle?: CustomSubtitleStyle;
+  onLiveChange?: (style: CustomSubtitleStyle) => void;
   onClose: () => void;
   onSave: (style: CustomSubtitleStyle) => void;
 }) {
@@ -221,9 +247,20 @@ export function SubtitleEditorModal({
   const [sample5s, setSample5s] = useState(false);
   const [animTab, setAnimTab] = useState<'basic' | 'ae'>('basic');
   const [uploadedFontName, setUploadedFontName] = useState<string>('');
+  const [fontPickerOpen, setFontPickerOpen] = useState(false);
+  const [fontSearch, setFontSearch] = useState('');
   const [tick, setTick] = useState(0);
   const bgInputRef = useRef<HTMLInputElement>(null);
   const fontInputRef = useRef<HTMLInputElement>(null);
+  const firstMountRef = useRef(true);
+
+  useEffect(() => {
+    if (firstMountRef.current) {
+      firstMountRef.current = false;
+      return;
+    }
+    onLiveChange?.(st);
+  }, [st]);
 
   const normalizeForCompare = (s: CustomSubtitleStyle) => {
     const { raw: _r, customCode: _c, ...rest } = s;
@@ -302,8 +339,8 @@ export function SubtitleEditorModal({
   const showSaveReset = kind === 'subtitle' || kind === 'scroll' || kind === 'animation';
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm">
-      <div className="flex max-h-[92vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-zinc-800 bg-zinc-950 text-xs shadow-2xl">
+    <div className="pointer-events-none fixed inset-y-0 left-[355px] right-0 z-50 flex items-center justify-center bg-black/40 p-4 xl:left-[390px]">
+      <div className="pointer-events-auto flex max-h-[92vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-zinc-800 bg-zinc-950 text-xs shadow-2xl">
         {/* Top Bar */}
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800 bg-zinc-900 px-5 py-3">
           <div className="font-semibold text-zinc-100">
@@ -570,20 +607,133 @@ export function SubtitleEditorModal({
             <div className="space-y-4">
               {(kind === 'subtitle' || kind === 'scroll') && (
                 <>
-                  {/* Font Upload */}
-                  <div className="rounded-2xl border border-zinc-800 bg-zinc-900/60 p-3.5 space-y-1.5">
+                  {/* Font Selector + Upload + Bold/Italic */}
+                  <div className="rounded-2xl border border-zinc-800 bg-zinc-900/60 p-3.5 space-y-2.5">
                     <div className="flex items-center justify-between gap-2">
-                      <input ref={fontInputRef} type="file" accept=".ttf,.otf,.woff,.woff2" onChange={handleUploadFont} className="hidden" />
+                      <span className="font-semibold text-zinc-200">字体选择</span>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setSt({ ...st, bold: st.bold === false ? true : false })}
+                          className={`rounded-lg border px-2.5 py-1 text-[11px] font-bold ${
+                            st.bold !== false ? 'border-amber-500 bg-amber-600 text-white' : 'border-zinc-700 bg-zinc-950 text-zinc-300'
+                          }`}
+                        >
+                          B 粗体
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setSt({ ...st, italic: !st.italic })}
+                          className={`rounded-lg border px-2.5 py-1 text-[11px] italic ${
+                            st.italic ? 'border-amber-500 bg-amber-600 text-white' : 'border-zinc-700 bg-zinc-950 text-zinc-300'
+                          }`}
+                        >
+                          I 斜体
+                        </button>
+                        <input ref={fontInputRef} type="file" accept=".ttf,.otf,.woff,.woff2" onChange={handleUploadFont} className="hidden" />
+                        <button
+                          type="button"
+                          onClick={() => fontInputRef.current?.click()}
+                          className="inline-flex items-center gap-1 rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-1 text-[11px] text-zinc-200 hover:bg-zinc-800"
+                        >
+                          <Upload className="h-3 w-3" /> 上传字体
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="relative">
                       <button
                         type="button"
-                        onClick={() => fontInputRef.current?.click()}
-                        className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-1.5 text-[11px] text-zinc-200 hover:bg-zinc-800"
+                        onClick={() => setFontPickerOpen((v) => !v)}
+                        className="flex w-full items-center justify-between rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2 text-left hover:border-amber-500/60"
                       >
-                        <Upload className="h-3 w-3" /> 免费上传字体
+                        <div>
+                          <div className="text-sm font-semibold text-zinc-100" style={{ fontFamily: st.fontFamily || 'Playfair Display' }}>
+                            {uploadedFontName || st.fontFamily || 'Playfair Display'}
+                          </div>
+                          <div className="text-[10px] text-zinc-400">
+                            {FONT_PRESETS.find((f) => f.family === st.fontFamily)?.desc || `当前字体：${st.fontFamily || '默认'}`}
+                          </div>
+                        </div>
+                        <span className="text-zinc-400">▾</span>
                       </button>
-                      <span className="truncate text-[11px] text-zinc-400">{uploadedFontName || st.fontFamily}</span>
+
+                      {fontPickerOpen && (
+                        <div className="absolute left-0 right-0 top-full z-40 mt-1.5 rounded-xl border border-zinc-700 bg-zinc-900 p-2 shadow-2xl">
+                          <input
+                            value={fontSearch}
+                            onChange={(e) => setFontSearch(e.target.value)}
+                            placeholder="搜索字体名或风格（如 衬线 / 手写 / Lora）..."
+                            className="mb-2 w-full rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-100"
+                          />
+                          <div className="max-h-56 space-y-1 overflow-y-auto pr-1">
+                            {FONT_PRESETS.filter(
+                              (f) =>
+                                !fontSearch.trim() ||
+                                f.family.toLowerCase().includes(fontSearch.toLowerCase()) ||
+                                f.desc.toLowerCase().includes(fontSearch.toLowerCase())
+                            ).map((f) => (
+                              <button
+                                key={f.family}
+                                type="button"
+                                onClick={() => {
+                                  setSt({ ...st, fontFamily: f.family });
+                                  setFontPickerOpen(false);
+                                }}
+                                className={`w-full rounded-lg px-2.5 py-2 text-left transition ${
+                                  st.fontFamily === f.family ? 'bg-amber-600/25 border border-amber-500/60' : 'hover:bg-zinc-800'
+                                }`}
+                              >
+                                <div className="text-sm font-semibold text-zinc-100" style={{ fontFamily: f.family }}>
+                                  Panatilihing payapa ang puso
+                                </div>
+                                <div className="text-[10px] text-zinc-400">{f.desc}</div>
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      )}
                     </div>
-                    <div className="text-[10px] text-zinc-500">支持 TTF / OTF / WOFF，≤15MB，免费使用，只保存在本机浏览器</div>
+
+                    {/* 主文字色 / 高亮词色 */}
+                    <div className="grid gap-3 pt-1 sm:grid-cols-2">
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between text-[11px]">
+                          <span className="text-zinc-400">主文字色</span>
+                          <span className="font-mono text-zinc-300">{st.color || '#FFFFFF'}</span>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {TEXT_SWATCHES.map((c) => (
+                            <button
+                              key={c}
+                              type="button"
+                              onClick={() => setSt({ ...st, color: c })}
+                              style={{ backgroundColor: c }}
+                              className={`h-5 w-5 rounded-full border-2 ${st.color?.toUpperCase() === c ? 'border-amber-400 scale-110' : 'border-zinc-700'}`}
+                            />
+                          ))}
+                          <input type="color" value={st.color || '#FFFFFF'} onChange={(e) => setSt({ ...st, color: e.target.value })} className="h-5 w-6 cursor-pointer rounded bg-transparent" />
+                        </div>
+                      </div>
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between text-[11px]">
+                          <span className="text-zinc-400">高亮词色</span>
+                          <span className="font-mono text-zinc-300">{st.highlightColor || '#FACC15'}</span>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {HIGHLIGHT_SWATCHES.map((c) => (
+                            <button
+                              key={c}
+                              type="button"
+                              onClick={() => setSt({ ...st, highlightColor: c })}
+                              style={{ backgroundColor: c }}
+                              className={`h-5 w-5 rounded-full border-2 ${st.highlightColor?.toUpperCase() === c ? 'border-amber-400 scale-110' : 'border-zinc-700'}`}
+                            />
+                          ))}
+                          <input type="color" value={st.highlightColor || '#FACC15'} onChange={(e) => setSt({ ...st, highlightColor: e.target.value })} className="h-5 w-6 cursor-pointer rounded bg-transparent" />
+                        </div>
+                      </div>
+                    </div>
                   </div>
 
                   {/* Size / Pos / Spacing */}
@@ -594,6 +744,20 @@ export function SubtitleEditorModal({
                         <span className="font-mono text-zinc-200">{st.scalePercent}%</span>
                       </div>
                       <input type="range" min={60} max={180} value={st.scalePercent ?? 100} onChange={(e) => setSt({ ...st, scalePercent: Number(e.target.value) })} className="w-full accent-amber-500" />
+                    </label>
+                    <label className="space-y-1">
+                      <div className="flex justify-between">
+                        <span className="text-zinc-400">换行宽度</span>
+                        <span className="font-mono text-zinc-200">{st.wrapWidthPercent ?? 82}%</span>
+                      </div>
+                      <input type="range" min={45} max={96} value={st.wrapWidthPercent ?? 82} onChange={(e) => setSt({ ...st, wrapWidthPercent: Number(e.target.value) })} className="w-full accent-amber-500" />
+                    </label>
+                    <label className="space-y-1">
+                      <div className="flex justify-between">
+                        <span className="text-zinc-400">左右位置</span>
+                        <span className="font-mono text-zinc-200">{st.offsetXPercent ?? 0}%</span>
+                      </div>
+                      <input type="range" min={-35} max={35} value={st.offsetXPercent ?? 0} onChange={(e) => setSt({ ...st, offsetXPercent: Number(e.target.value) })} className="w-full accent-amber-500" />
                     </label>
                     <label className="space-y-1">
                       <div className="flex justify-between">
