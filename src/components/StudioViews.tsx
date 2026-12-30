@@ -734,6 +734,21 @@ export function SettingsView() {
   const [providers, setProviders] = useState<ModelProvider[]>([]);
   const [agentCfg, setAgentCfg] = useState<AgentConfig | null>(null);
   const [testResult, setTestResult] = useState<string | null>(null);
+  const [exportDirSetting, setExportDirSetting] = useState<string>(() => {
+    try {
+      return localStorage.getItem('muse_export_dir') || '';
+    } catch {
+      return '';
+    }
+  });
+  const [autoDownloadSetting, setAutoDownloadSetting] = useState<boolean>(() => {
+    try {
+      const v = localStorage.getItem('muse_auto_download');
+      return v === null ? true : v === 'true';
+    } catch {
+      return true;
+    }
+  });
 
   useEffect(() => {
     api.listProviders().then(setProviders).catch(() => {});
@@ -769,6 +784,91 @@ export function SettingsView() {
               className="inline-flex items-center gap-1.5 rounded-xl bg-zinc-800 px-3 py-1.5 hover:bg-zinc-700"
             >
               <Database className="h-3.5 w-3.5" /> {t('backup_db')}
+            </button>
+          </div>
+        </div>
+
+        {/* Video Export & Auto-Download Location */}
+        <div className="rounded-2xl border border-zinc-800 bg-zinc-900/60 p-5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-sm font-semibold text-zinc-100">视频导出与自动下载位置</h3>
+            <label className="inline-flex cursor-pointer items-center gap-2 text-zinc-200">
+              <input
+                type="checkbox"
+                checked={autoDownloadSetting}
+                onChange={(e) => {
+                  const next = e.target.checked;
+                  setAutoDownloadSetting(next);
+                  try {
+                    localStorage.setItem('muse_auto_download', String(next));
+                  } catch {}
+                  showToast(next ? '已开启导出后自动下载/保存' : '已关闭自动下载（仅保存在内部媒体库）');
+                }}
+                className="h-3.5 w-3.5 accent-amber-500"
+              />
+              <span>导出完成后自动下载 / 保存到目标位置</span>
+            </label>
+          </div>
+          <div className="text-[11px] text-zinc-400">
+            留空时，单版导出会自动通过浏览器下载到系统默认「下载（Downloads）」文件夹；填写磁盘目录（如 <code className="text-amber-300">D:\MuseExports</code>）后，将按中文文案标题自动保存到该目录。
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              value={exportDirSetting}
+              onChange={(e) => setExportDirSetting(e.target.value)}
+              placeholder="自定义保存位置（如 D:\MuseExports，留空则使用浏览器默认下载）"
+              className="flex-1 min-w-[260px] rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2 text-zinc-100"
+            />
+            <button
+              type="button"
+              onClick={async () => {
+                try {
+                  const res = await api.pickFolder();
+                  if (res.folderPath) {
+                    setExportDirSetting(res.folderPath);
+                    try {
+                      localStorage.setItem('muse_export_dir', res.folderPath);
+                      localStorage.setItem('muse_auto_download', String(autoDownloadSetting));
+                    } catch {}
+                    showToast(`已选择并保存导出位置：${res.folderPath}`);
+                  }
+                } catch (err) {
+                  showToast(err instanceof Error ? err.message : '打开文件夹选择框失败');
+                }
+              }}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-sky-500/50 bg-sky-600/20 px-3.5 py-2 font-semibold text-sky-200 hover:bg-sky-600/30"
+            >
+              <FolderOpen className="h-3.5 w-3.5" /> 选择文件夹
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                try {
+                  localStorage.setItem('muse_export_dir', exportDirSetting.trim());
+                  localStorage.setItem('muse_auto_download', String(autoDownloadSetting));
+                } catch {}
+                showToast(
+                  exportDirSetting.trim()
+                    ? `已保存导出位置：${exportDirSetting.trim()}`
+                    : '已设为浏览器默认下载位置'
+                );
+              }}
+              className="rounded-xl bg-amber-600 px-4 py-2 font-semibold text-white hover:bg-amber-500"
+            >
+              保存导出位置
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setExportDirSetting('');
+                try {
+                  localStorage.setItem('muse_export_dir', '');
+                } catch {}
+                showToast('已恢复为浏览器默认下载位置');
+              }}
+              className="rounded-xl border border-zinc-700 px-3 py-2 text-zinc-300 hover:bg-zinc-800"
+            >
+              恢复默认下载
             </button>
           </div>
         </div>

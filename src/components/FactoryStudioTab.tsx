@@ -1085,11 +1085,26 @@ export function FactoryStudioTab({
           )
         );
         const fileOutName = res.filename || `${chineseTitle}${transparentWebm ? '-透明字幕底.webm' : '.mp4'}`;
-        if (exportDir.trim()) {
+        const effectiveExportDir = (() => {
+          try {
+            return (exportDir.trim() || localStorage.getItem('muse_export_dir') || '').trim();
+          } catch {
+            return exportDir.trim();
+          }
+        })();
+        const autoDlEnabled = (() => {
+          try {
+            const v = localStorage.getItem('muse_auto_download');
+            return v === null ? true : v === 'true';
+          } catch {
+            return true;
+          }
+        })();
+        if (autoDlEnabled && effectiveExportDir) {
           try {
             const saved = await api.saveToFolder({
               url: res.outputUrl,
-              folderPath: exportDir.trim(),
+              folderPath: effectiveExportDir,
               filename: fileOutName,
             });
             savedFolderCount++;
@@ -1122,7 +1137,18 @@ export function FactoryStudioTab({
         );
         if (savedFolderCount > 0) {
           setTimeout(() => showToast(`下载完成：已保存到 ${lastSavedPath}`), 1200);
-        } else if (valid.length === 1 && firstDownloadUrl) {
+        } else if (
+          valid.length === 1 &&
+          firstDownloadUrl &&
+          (() => {
+            try {
+              const v = localStorage.getItem('muse_auto_download');
+              return v === null ? true : v === 'true';
+            } catch {
+              return true;
+            }
+          })()
+        ) {
           const a = document.createElement('a');
           a.href = firstDownloadUrl;
           a.download = firstDownloadName;
@@ -1264,18 +1290,40 @@ export function FactoryStudioTab({
                   <div className="flex items-center justify-between text-[10px] text-zinc-400">
                     <span>{t('save_dir_label')}</span>
                   </div>
-                  <input
-                    value={exportDir}
-                    onChange={(e) => {
-                      const v = e.target.value;
-                      setExportDir(v);
-                      try {
-                        localStorage.setItem('muse_export_dir', v);
-                      } catch {}
-                    }}
-                    placeholder="如 D:\MuseExports"
-                    className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-2 py-1 text-[11px] text-zinc-100"
-                  />
+                  <div className="flex items-center gap-1">
+                    <input
+                      value={exportDir}
+                      onChange={(e) => {
+                        const v = e.target.value;
+                        setExportDir(v);
+                        try {
+                          localStorage.setItem('muse_export_dir', v);
+                        } catch {}
+                      }}
+                      placeholder="如 D:\MuseExports"
+                      className="min-w-0 flex-1 rounded-lg border border-zinc-700 bg-zinc-950 px-2 py-1 text-[11px] text-zinc-100"
+                    />
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        try {
+                          const res = await api.pickFolder();
+                          if (res.folderPath) {
+                            setExportDir(res.folderPath);
+                            try {
+                              localStorage.setItem('muse_export_dir', res.folderPath);
+                            } catch {}
+                            showToast(`已选择保存位置：${res.folderPath}`);
+                          }
+                        } catch (err) {
+                          showToast(err instanceof Error ? err.message : '打开文件夹选择框失败');
+                        }
+                      }}
+                      className="shrink-0 rounded-lg border border-sky-500/40 bg-sky-600/20 px-2 py-1 text-[10px] font-semibold text-sky-200 hover:bg-sky-600/30"
+                    >
+                      选择文件夹
+                    </button>
+                  </div>
                 </div>
                 <button
                   type="button"
@@ -1797,7 +1845,7 @@ export function FactoryStudioTab({
                   item={activeEd.subtitleItem}
                   styleObj={activeEd.subtitleStyle}
                   customText={activeEd.scriptText || ''}
-                  timeSec={currentTime || 1.2}
+                  timeSec={currentTime > 0 ? currentTime : 0.35}
                   adjust={activeEd.subtitleStyle || null}
                   width={360}
                   height={640}
@@ -2611,6 +2659,9 @@ export function FactoryStudioTab({
                       patch.audioUrl = pairedAudio.url;
                     }
                     updateActiveEd(patch);
+                    setCurrentTime(0);
+                    if (audioRef.current) audioRef.current.currentTime = 0;
+                    if (videoRef.current) videoRef.current.currentTime = 0;
                   }}
                   className={`cursor-pointer rounded-xl border p-2.5 transition ${
                     isActive ? 'border-emerald-500/80 bg-emerald-500/5' : 'border-zinc-800 bg-zinc-950/80 hover:border-zinc-700'

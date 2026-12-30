@@ -303,6 +303,10 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     }),
+  pickFolder: () =>
+    req<{ ok: boolean; cancelled?: boolean; folderPath: string }>('/api/system/pick-folder', {
+      method: 'POST',
+    }),
   listSubtitleTemplates: () => req<Array<Record<string, unknown>>>('/api/factory/subtitle-templates'),
   listEffectTemplates: () => req<Array<Record<string, unknown>>>('/api/factory/effect-templates'),
 

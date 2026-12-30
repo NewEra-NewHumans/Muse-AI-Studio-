@@ -2006,6 +2006,34 @@ app.post('/api/system/backup', (_req, res) => {
   res.json({ ok: true, backupFile });
 });
 
+app.post('/api/system/pick-folder', async (_req, res) => {
+  try {
+    const { execFile } = await import('node:child_process');
+    const { promisify } = await import('node:util');
+    const execFileAsync = promisify(execFile);
+    let chosen = '';
+    if (process.platform === 'win32') {
+      const psScript = [
+        'Add-Type -AssemblyName System.Windows.Forms',
+        '$f = New-Object System.Windows.Forms.FolderBrowserDialog',
+        '$f.Description = "选择视频导出保存文件夹"',
+        '$f.ShowNewFolderButton = $true',
+        'if ($f.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $f.SelectedPath }',
+      ].join('; ');
+      const { stdout } = await execFileAsync('powershell.exe', ['-NoProfile', '-STA', '-Command', psScript], { timeout: 60000 });
+      chosen = stdout.trim();
+    } else if (process.platform === 'darwin') {
+      const { stdout } = await execFileAsync('osascript', ['-e', 'POSIX path of (choose folder with prompt "选择视频导出保存文件夹")'], { timeout: 60000 });
+      chosen = stdout.trim();
+    } else {
+      return res.status(400).json({ error: '当前系统请手动输入保存路径' });
+    }
+    res.json({ ok: true, cancelled: !chosen, folderPath: chosen });
+  } catch (err) {
+    res.json({ ok: true, cancelled: true, folderPath: '', message: err instanceof Error ? err.message : '' });
+  }
+});
+
 // Serve built frontend in production
 const distDir = path.join(ROOT_DIR, 'dist');
 if (fs.existsSync(distDir)) {
