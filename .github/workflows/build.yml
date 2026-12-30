@@ -22,7 +22,7 @@ jobs:
         include:
           - os: windows-latest
             cmd: npx electron-builder --win --publish never
-          - os: macos-13
+          - os: macos-latest
             cmd: npx electron-builder --mac --publish never
           - os: ubuntu-latest
             cmd: npx electron-builder --linux --publish never
