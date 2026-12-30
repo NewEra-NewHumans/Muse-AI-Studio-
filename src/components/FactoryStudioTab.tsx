@@ -31,6 +31,147 @@ import { TextAudioModal } from './TextAudioModal';
 import { VideoAdjustModal } from './VideoAdjustModal';
 import { DEFAULT_WATERMARK, WatermarkModal, type WatermarkSettings } from './WatermarkModal';
 
+const LOCAL_SUBTITLE_PRESETS: Array<Record<string, unknown>> = [
+  {
+    id: 'S-1115',
+    name: 'S-1115_黑字白光流动出字',
+    category: '字幕',
+    font_family: 'Liberation Serif',
+    downloads_total: 999,
+    sort_weight: 999,
+    stage_bg: 'photo',
+    _cloudLabel: '本地新款',
+    _isLocalPreset: true,
+    assets: {},
+    style: {
+      localEffect: 'black_white_glow_flow',
+      sample_text: 'Panginoon,\nsalamat',
+      font_family: 'Liberation Serif',
+      typography: {
+        font_family: 'Liberation Serif',
+        fontsize_1080p: 68,
+      },
+      colors: {
+        text: '#111111',
+        highlight: '#FFFFFF',
+        outline: '#FFFFFF',
+        outline_width_px: 5,
+        shadow: '#FFFFFF',
+        shadow_blur: 18,
+      },
+    },
+  },
+];
+
+/**
+ * Renders a cloud video/poster card with graceful 404 fallback, instant poster-underneath
+ * buffering (prevents black flashes), and reliable hover-to-play WebM preview.
+ */
+function CloudMediaPreview({
+  id,
+  name,
+  webmAlphaUrl,
+  previewWebmUrl,
+  posterUrl,
+  active,
+}: {
+  id: string;
+  name: string;
+  webmAlphaUrl?: string;
+  previewWebmUrl?: string;
+  posterUrl?: string;
+  active: boolean;
+}) {
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const [posterFailed, setPosterFailed] = useState(false);
+  const [videoReady, setVideoReady] = useState(false);
+  const [useFallbackWebm, setUseFallbackWebm] = useState(false);
+  const [videoFailed, setVideoFailed] = useState(false);
+
+  const primaryVideoUrl = !useFallbackWebm && previewWebmUrl ? previewWebmUrl : webmAlphaUrl;
+
+  useEffect(() => {
+    setVideoReady(false);
+    setVideoFailed(false);
+  }, [active, primaryVideoUrl]);
+
+  useEffect(() => {
+    if (!active || !primaryVideoUrl || videoFailed) return;
+    const el = videoRef.current;
+    if (el) {
+      el.play().catch(() => {});
+    }
+  }, [active, primaryVideoUrl, videoFailed]);
+
+  const showVideo = Boolean(primaryVideoUrl) && (active || (!posterUrl || posterFailed)) && !videoFailed;
+  const bothFailed = (!posterUrl || posterFailed) && (!primaryVideoUrl || videoFailed);
+
+  if (bothFailed) {
+    return (
+      <div className="flex h-full w-full flex-col items-center justify-center gap-1.5 px-3 text-center">
+        <div className="flex h-9 w-9 items-center justify-center rounded-full border border-zinc-700/80 bg-zinc-900/90 text-[10px] text-zinc-400">
+          暂缺
+        </div>
+        <div className="text-[10px] font-medium text-zinc-300 line-clamp-2">{name || id}</div>
+        <div className="rounded bg-zinc-800/90 px-1.5 py-0.5 text-[9px] text-zinc-500">远端未上传</div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="relative flex h-full w-full items-center justify-center">
+      {posterUrl && !posterFailed && (!showVideo || !videoReady) && (
+        <img
+          src={posterUrl}
+          alt={id}
+          loading="lazy"
+          onError={() => setPosterFailed(true)}
+          className="h-full w-full object-contain"
+        />
+      )}
+
+      {showVideo && primaryVideoUrl && (
+        <video
+          key={primaryVideoUrl}
+          ref={videoRef}
+          src={active ? primaryVideoUrl : `${primaryVideoUrl}#t=0.5`}
+          autoPlay={active}
+          loop={active}
+          muted
+          playsInline
+          preload={active ? 'auto' : 'metadata'}
+          onCanPlay={() => {
+            setVideoReady(true);
+            if (active) videoRef.current?.play().catch(() => {});
+          }}
+          onPlaying={() => setVideoReady(true)}
+          onError={() => {
+            if (!useFallbackWebm && previewWebmUrl && webmAlphaUrl && previewWebmUrl !== webmAlphaUrl) {
+              setUseFallbackWebm(true);
+            } else {
+              setVideoFailed(true);
+            }
+          }}
+          className={`h-full w-full object-contain ${
+            posterUrl && !posterFailed && !videoReady ? 'absolute inset-0 opacity-0' : 'opacity-100'
+          }`}
+        />
+      )}
+
+      {!active && primaryVideoUrl && !videoFailed && (
+        <span className="absolute bottom-1.5 right-1.5 rounded bg-black/75 px-1.5 py-0.5 text-[9px] text-zinc-300">
+          悬停动效
+        </span>
+      )}
+      {active && primaryVideoUrl && !videoReady && !videoFailed && (
+        <span className="absolute bottom-1.5 right-1.5 inline-flex items-center gap-1 rounded bg-black/80 px-1.5 py-0.5 text-[9px] text-amber-300">
+          <Loader2 className="h-2.5 w-2.5 animate-spin" /> 加载中
+        </span>
+      )}
+    </div>
+  );
+}
+
 export interface StudioAnimationLayer {
   id: string;
   code: string;
@@ -373,7 +514,7 @@ export function FactoryStudioTab({
   ]);
   const [activeEdId, setActiveEdId] = useState('ed-1');
   const [activeLayerId, setActiveLayerId] = useState<string | null>(null);
-  const [activeLayerMode, setActiveLayerMode] = useState<'video' | 'subtitle' | 'element' | 'border' | 'watermark'>('subtitle');
+  const [activeLayerMode, setActiveLayerMode] = useState<'video' | 'subtitle' | 'element' | 'border' | 'particle' | 'watermark'>('subtitle');
   const [resTab, setResTab] = useState<ResourceTab>('subtitle');
 
   // Modals & Drawers
@@ -505,6 +646,7 @@ export function FactoryStudioTab({
   }, [texts.length, audios.length, videos.length]);
 
   const [cloudPriorityUrl, setCloudPriorityUrl] = useState<string>('');
+  const cloudReqSeqRef = useRef(0);
 
   const loadCloudTabItems = async (
     tab: Exclude<ResourceTab, 'text_audio' | 'video'>,
@@ -515,19 +657,37 @@ export function FactoryStudioTab({
     priorityUrl = cloudPriorityUrl
   ) => {
     if (!cloudConnected) return;
+    const reqId = ++cloudReqSeqRef.current;
+    if (!append) setCloudItems([]);
     setCloudLoading(true);
     setCloudError(null);
     try {
       const cat = CLOUD_CAT_MAP[tab];
       const res = await api.fetchCloudCatalog({ cat, q, sort, offset, limit: 24, priority: priorityUrl || undefined });
-      setCloudItems((prev) => (append ? [...prev, ...(res.items || [])] : res.items || []));
-      setCloudTotal(res.total || 0);
+      if (reqId !== cloudReqSeqRef.current) return;
+      const remoteItems = res.items || [];
+      const qLower = (q || '').trim().toLowerCase();
+      const localMatches =
+        tab === 'subtitle' && offset === 0
+          ? LOCAL_SUBTITLE_PRESETS.filter(
+              (p) =>
+                !qLower ||
+                String(p.id).toLowerCase().includes(qLower) ||
+                String(p.name).toLowerCase().includes(qLower)
+            )
+          : [];
+      const merged = append ? undefined : [...localMatches, ...remoteItems];
+      setCloudItems((prev) => (append ? [...prev, ...remoteItems] : merged || remoteItems));
+      setCloudTotal((res.total || 0) + (tab === 'subtitle' ? LOCAL_SUBTITLE_PRESETS.length : 0));
       setCloudOffset(offset);
       if (res.category_counts) setCloudCounts(res.category_counts);
     } catch (err) {
+      if (reqId !== cloudReqSeqRef.current) return;
       setCloudError(err instanceof Error ? err.message : '拉取资源库失败');
     } finally {
-      setCloudLoading(false);
+      if (reqId === cloudReqSeqRef.current) {
+        setCloudLoading(false);
+      }
     }
   };
 
@@ -549,18 +709,38 @@ export function FactoryStudioTab({
       if (tag === 'input' || tag === 'textarea' || tag === 'select' || (document.activeElement as HTMLElement)?.isContentEditable) return;
       if (activeLayerMode === 'element') {
         const layers = activeEd.animationLayers ?? [];
+        if (layers.length === 0 && activeEd.animationUrl) {
+          e.preventDefault();
+          updateActiveEd({ animationLayers: [], animationCode: undefined, animationName: undefined, animationUrl: undefined, animationPos: undefined });
+          setActiveLayerId(null);
+          showToast('已删除动画元素');
+          return;
+        }
         const target = layers.find((l) => l.id === activeLayerId) || layers[0];
         if (!target) return;
         e.preventDefault();
         const rest = layers.filter((l) => l.id !== target.id);
-        updateActiveEd({ animationLayers: rest });
+        updateActiveEd({
+          animationLayers: rest,
+          ...(rest.length === 0 ? { animationCode: undefined, animationName: undefined, animationUrl: undefined, animationPos: undefined } : {}),
+        });
         setActiveLayerId(rest[0]?.id || null);
         showToast(`已删除动画元素「${target.code}」`);
+      } else if (activeLayerMode === 'border' && activeEd.borderUrl) {
+        e.preventDefault();
+        updateActiveEd({ borderCode: undefined, borderName: undefined, borderUrl: undefined, borderPos: undefined });
+        setActiveLayerMode('subtitle');
+        showToast('已删除动态边框');
+      } else if (activeLayerMode === 'particle' && activeEd.particleUrl) {
+        e.preventDefault();
+        updateActiveEd({ particleCode: undefined, particleName: undefined, particleUrl: undefined });
+        setActiveLayerMode('subtitle');
+        showToast('已删除粒子特效');
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [activeLayerMode, activeLayerId, activeEd.animationLayers]);
+  }, [activeLayerMode, activeLayerId, activeEd.animationLayers, activeEd.animationUrl, activeEd.borderUrl, activeEd.particleUrl]);
 
   useEffect(() => {
     if (cloudConnected && CLOUD_TABS.has(resTab)) {
@@ -610,6 +790,16 @@ export function FactoryStudioTab({
     const name = String(item.name || id);
     if (openModal && !['animation'].includes(resTab)) {
       setEditingSubItem(item);
+    }
+    if (item._isLocalPreset) {
+      updateActiveEd({
+        subtitleCode: id,
+        subtitleName: name,
+        subtitleItem: item,
+        subtitleStyle: (item.style as Record<string, unknown>) || {},
+      });
+      showToast(`已选用本地新款字幕 ${id}`);
+      return;
     }
     try {
       const imported = await api.importCloudItem(item);
@@ -1210,31 +1400,71 @@ export function FactoryStudioTab({
                   }`}
                   title="拖动调整边框位置，滚轮或右下角缩放边框"
                 >
-                  {activeEd.borderUrl.endsWith('.webm') ? (
-                    <video src={activeEd.borderUrl} autoPlay loop muted className="pointer-events-none h-full w-full object-fill opacity-90" />
+                  {/\.webm(\?|$)/i.test(activeEd.borderUrl) ? (
+                    <video key={activeEd.borderUrl} src={activeEd.borderUrl} autoPlay loop muted playsInline className="pointer-events-none h-full w-full object-fill opacity-90" />
                   ) : (
                     <img src={activeEd.borderUrl} alt="border" className="pointer-events-none h-full w-full object-fill opacity-90" />
                   )}
                   {isBorderActive && (
-                    <div
-                      onPointerDown={(e) => {
-                        e.stopPropagation();
-                        dragOriginRef.current = { clientX: e.clientX, clientY: e.clientY, scale: bp.scale };
-                        setDragMode('border-resize');
-                      }}
-                      title="拖动右下角放大/缩小边框"
-                      className="absolute bottom-2 right-2 h-4 w-4 cursor-nwse-resize rounded-sm border border-zinc-950 bg-fuchsia-400 shadow"
-                    />
+                    <>
+                      <button
+                        type="button"
+                        onPointerDown={(e) => e.stopPropagation()}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          updateActiveEd({ borderCode: undefined, borderName: undefined, borderUrl: undefined, borderPos: undefined });
+                          setActiveLayerMode('subtitle');
+                          showToast('已删除动态边框');
+                        }}
+                        title="删除动态边框（也可按 Delete 键）"
+                        className="absolute right-2 top-11 z-30 flex h-6 w-6 items-center justify-center rounded-full border border-zinc-950 bg-rose-600 text-white shadow hover:bg-rose-500"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                      <div
+                        onPointerDown={(e) => {
+                          e.stopPropagation();
+                          dragOriginRef.current = { clientX: e.clientX, clientY: e.clientY, scale: bp.scale };
+                          setDragMode('border-resize');
+                        }}
+                        title="拖动右下角放大/缩小边框"
+                        className="absolute bottom-2 right-2 h-4 w-4 cursor-nwse-resize rounded-sm border border-zinc-950 bg-fuchsia-400 shadow"
+                      />
+                    </>
                   )}
                 </div>
               );
             })()}
             {activeEd.particleUrl && (
-              activeEd.particleUrl.endsWith('.webm') ? (
-                <video src={activeEd.particleUrl} autoPlay loop muted className="pointer-events-none absolute inset-0 h-full w-full object-cover opacity-75 mix-blend-screen" />
-              ) : (
-                <img src={activeEd.particleUrl} alt="particle" className="pointer-events-none absolute inset-0 h-full w-full object-cover opacity-75 mix-blend-screen" />
-              )
+              <div
+                className={`absolute inset-0 ${
+                  activeLayerMode === 'particle'
+                    ? 'z-20 border-2 border-dashed border-emerald-400/90'
+                    : 'pointer-events-none z-10'
+                }`}
+              >
+                {/\.webm(\?|$)/i.test(activeEd.particleUrl) ? (
+                  <video key={activeEd.particleUrl} src={activeEd.particleUrl} autoPlay loop muted playsInline className="pointer-events-none h-full w-full object-cover opacity-75 mix-blend-screen" />
+                ) : (
+                  <img src={activeEd.particleUrl} alt="particle" className="pointer-events-none h-full w-full object-cover opacity-75 mix-blend-screen" />
+                )}
+                {activeLayerMode === 'particle' && (
+                  <button
+                    type="button"
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      updateActiveEd({ particleCode: undefined, particleName: undefined, particleUrl: undefined });
+                      setActiveLayerMode('subtitle');
+                      showToast('已删除粒子特效');
+                    }}
+                    title="删除粒子特效（也可按 Delete 键）"
+                    className="absolute right-2 top-11 z-30 flex h-6 w-6 items-center justify-center rounded-full border border-zinc-950 bg-rose-600 text-white shadow hover:bg-rose-500"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
             )}
 
             {/* Multi-element Animated Overlays (up to 20) */}
@@ -1313,7 +1543,10 @@ export function FactoryStudioTab({
                           onClick={(e) => {
                             e.stopPropagation();
                             const nextLayers = (activeEd.animationLayers ?? []).filter((l) => l.id !== layer.id);
-                            updateActiveEd({ animationLayers: nextLayers });
+                            updateActiveEd({
+                              animationLayers: nextLayers,
+                              ...(nextLayers.length === 0 ? { animationCode: undefined, animationName: undefined, animationUrl: undefined, animationPos: undefined } : {}),
+                            });
                             setActiveLayerId(nextLayers[0]?.id || null);
                             showToast(`已删除动画元素「${layer.code}」`);
                           }}
@@ -1377,6 +1610,7 @@ export function FactoryStudioTab({
                     { id: 'subtitle', label: '字幕' },
                     { id: 'element', label: '元素' },
                     ...(activeEd.borderUrl ? [{ id: 'border', label: '边框' }] : []),
+                    ...(activeEd.particleUrl ? [{ id: 'particle', label: '粒子' }] : []),
                     ...(watermark.text.trim() ? [{ id: 'watermark', label: '水印' }] : []),
                   ] as Array<{ id: typeof activeLayerMode; label: string }>).map((m) => (
                     <button
@@ -2620,8 +2854,9 @@ export function FactoryStudioTab({
                   ) : (
                     <>
                       <div className="grid gap-3 grid-cols-2 sm:grid-cols-3 xl:grid-cols-4">
-                        {cloudItems.map((item) => {
+                        {cloudItems.map((item, idx) => {
                           const id = String(item.id);
+                          const uniqueKey = `${String(item._cloudBaseUrl || 'local')}:${id}:${idx}`;
                           const style = (item.style as Record<string, unknown>) || {};
                           const assets = (item.assets as Record<string, string>) || {};
                           const downloads = Number(item.downloads_total ?? 0);
@@ -2632,14 +2867,14 @@ export function FactoryStudioTab({
                             (resTab === 'particle' && activeEd.particleCode === id) ||
                             (resTab === 'animation' && activeEd.animationCode === id);
 
-                          const isHovered = hoveredCloudId === id;
+                          const isHovered = hoveredCloudId === uniqueKey;
 
                           return (
                             <button
-                              key={id}
+                              key={uniqueKey}
                               type="button"
-                              onMouseEnter={() => setHoveredCloudId(id)}
-                              onMouseLeave={() => setHoveredCloudId((cur) => (cur === id ? null : cur))}
+                              onMouseEnter={() => setHoveredCloudId(uniqueKey)}
+                              onMouseLeave={() => setHoveredCloudId((cur) => (cur === uniqueKey ? null : cur))}
                               onClick={() => handleSelectCloudItem(item, true)}
                               className={`group flex flex-col overflow-hidden rounded-2xl border text-left transition ${
                                 selected ? 'border-amber-500 ring-2 ring-amber-500/30 bg-zinc-900' : 'border-zinc-800 bg-zinc-900/70 hover:border-zinc-600'
@@ -2665,35 +2900,22 @@ export function FactoryStudioTab({
                                   </span>
                                 )}
 
-                                {assets.webm_alpha_url ? (
-                                  isHovered || selected ? (
-                                    <video
-                                      src={assets.webm_alpha_url}
-                                      poster={assets.poster_url || undefined}
-                                      autoPlay
-                                      loop
-                                      muted
-                                      playsInline
-                                      className="h-full w-full object-contain"
-                                    />
-                                  ) : assets.poster_url ? (
-                                    <>
-                                      <img src={assets.poster_url} alt={id} loading="lazy" className="h-full w-full object-contain" />
-                                      <span className="absolute bottom-1.5 right-1.5 rounded bg-black/70 px-1.5 py-0.5 text-[9px] text-zinc-300">
-                                        悬停动效
-                                      </span>
-                                    </>
-                                  ) : (
-                                    <video
-                                      src={assets.webm_alpha_url}
-                                      preload="metadata"
-                                      muted
-                                      playsInline
-                                      className="h-full w-full object-contain"
-                                    />
-                                  )
+                                {assets.webm_alpha_url || assets.preview_webm_url ? (
+                                  <CloudMediaPreview
+                                    id={id}
+                                    name={String(item.name || id)}
+                                    webmAlphaUrl={assets.webm_alpha_url}
+                                    previewWebmUrl={assets.preview_webm_url}
+                                    posterUrl={assets.poster_url}
+                                    active={isHovered || selected}
+                                  />
                                 ) : assets.poster_url ? (
-                                  <img src={assets.poster_url} alt={id} loading="lazy" className="h-full w-full object-contain" />
+                                  <CloudMediaPreview
+                                    id={id}
+                                    name={String(item.name || id)}
+                                    posterUrl={assets.poster_url}
+                                    active={isHovered || selected}
+                                  />
                                 ) : ['subtitle', 'scroll', 'autopack'].includes(resTab) && originKernelReady ? (
                                   <OriginSubtitleCanvas
                                     item={item}

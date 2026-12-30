@@ -42,6 +42,7 @@ import {
   connectSubtitleCloud,
   disconnectSubtitleCloud,
   fetchCloudCatalog,
+  fetchCloudFontFile,
   fetchCloudFonts,
   fetchCloudItem,
   fetchCloudPlan,
@@ -1574,6 +1575,16 @@ app.get('/api/subtitle-cloud/fonts', async (_req, res) => {
     res.json(await fetchCloudFonts());
   } catch (err) {
     res.status(502).json({ error: err instanceof Error ? err.message : '获取字体列表失败' });
+  }
+});
+
+app.get('/api/subtitle-cloud/font-file', async (req, res) => {
+  try {
+    const filePath = await fetchCloudFontFile(String(req.query.path || ''));
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    res.sendFile(filePath);
+  } catch (err) {
+    res.status(404).json({ error: err instanceof Error ? err.message : '字体不存在' });
   }
 });
 

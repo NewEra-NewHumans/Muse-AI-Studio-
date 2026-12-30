@@ -11,6 +11,8 @@ export interface CustomSubtitleStyle {
   highlightBg?: string;
   scalePercent?: number;
   wrapWidthPercent?: number;
+  cardWidthPercent?: number;
+  cardHeightPercent?: number;
   offsetXPercent?: number;
   offsetYPercent?: number;
   lineHeightPercent?: number;
@@ -28,23 +30,195 @@ export interface CustomSubtitleStyle {
   raw?: Record<string, unknown>;
 }
 
-const FONT_PRESETS = [
-  { family: 'Playfair Display', desc: '时尚杂志大刊衬线 (Playfair)' },
-  { family: 'Prata', desc: '精致高对比刀锋衬线 (Prata)' },
-  { family: 'Oswald', desc: '硬核新闻窄体粗黑 (Oswald)' },
-  { family: 'Liberation Sans', desc: '标准清晰通用黑体 (Liberation Sans)' },
-  { family: 'Lora', desc: '温柔治愈书卷衬线 (Lora)' },
-  { family: 'Asap', desc: '紧凑利落窄黑体 (Asap)' },
-  { family: 'Montserrat', desc: '现代几何无衬线 (Montserrat)' },
-  { family: 'Be Vietnam Pro', desc: '越语/拉丁高可读黑体 (Be Vietnam Pro)' },
-  { family: 'Merriweather', desc: '经典稳重阅读衬线 (Merriweather)' },
-  { family: 'Nunito', desc: '圆润亲和卡通体 (Nunito)' },
-  { family: 'Plus Jakarta Sans', desc: '现代极简标题体 (Plus Jakarta Sans)' },
-  { family: 'Cinzel', desc: '史诗感古典罗马体 (Cinzel)' },
-  { family: 'Noto Sans', desc: '多语言通用黑体 (Noto Sans)' },
-  { family: 'Noto Serif', desc: '多语言典雅宋体 (Noto Serif)' },
-  { family: 'Pyidaungsu Bold', desc: '缅语标准粗体 (Pyidaungsu Bold)' },
+const FONT_STYLE_DESC: Record<string, string> = {
+  'Alfa Slab One': '超粗力量感海报衬线 (Alfa Slab One)',
+  Allura: '浪漫流畅手写签名体 (Allura)',
+  Anton: '高冲击窄长巨字 (Anton)',
+  Archivo: '现代紧凑新闻标题体 (Archivo)',
+  Arimo: '清爽通用无衬线 (Arimo)',
+  'Asap Condensed': '紧凑利落窄黑体 (Asap Condensed)',
+  'Bad Script': '随性手写日记体 (Bad Script)',
+  'Baloo 2': '圆润可爱趣味体 (Baloo 2)',
+  'Barlow Condensed': '科技感窄体无衬线 (Barlow Condensed)',
+  'Be Vietnam Pro': '越南/菲律宾高可读圆润粗黑 (Be Vietnam Pro)',
+  'Bricolage Grotesque': '新潮人文趣味黑体 (Bricolage Grotesque)',
+  Calistoga: '复古温润粗衬线 (Calistoga)',
+  Carattere: '优雅手写花体 (Carattere)',
+  'Cormorant Garamond': '高雅灵修古典衬线 (Cormorant Garamond)',
+  'Dancing Script': '灵动舞动连笔手写 (Dancing Script)',
+  'Fira Sans': '清晰干练科技黑体 (Fira Sans)',
+  'Fjalla One': '醒目北欧窄高标题 (Fjalla One)',
+  'Francois One': '综艺感微圆窄粗黑 (Francois One)',
+  Fredoka: '饱满卡通圆体 (Fredoka)',
+  Gelasio: '柔和经典出版衬线 (Gelasio)',
+  'Great Vibes': '华丽宫廷连笔花体 (Great Vibes)',
+  Inter: '极简百搭屏幕黑体 (Inter)',
+  'Josefin Sans': '几何优雅细高体 (Josefin Sans)',
+  Lato: '温和商务通用黑体 (Lato)',
+  'League Gothic': '经典超窄海报大字 (League Gothic)',
+  'League Spartan': '现代强力几何粗黑 (League Spartan)',
+  LiberationSans: '标准清晰通用黑体 (Liberation Sans)',
+  Lobster: '复古美式招牌连笔 (Lobster)',
+  Lora: '温柔治愈书卷衬线 (Lora)',
+  Manrope: '现代圆润几何黑体 (Manrope)',
+  Merienda: '活泼手绘软笔刷体 (Merienda)',
+  Merriweather: '沉稳长文阅读衬线 (Merriweather)',
+  Montserrat: '现代几何无衬线 (Montserrat)',
+  'Noto Emoji': '表情符号专用字体 (Noto Emoji)',
+  'Noto Sans': '多语言通用黑体 (Noto Sans)',
+  'Noto Serif': '思源端庄宋体衬线 (Noto Serif)',
+  Nunito: '圆润亲和卡通体 (Nunito)',
+  'Open Sans': '通透自然百搭黑体 (Open Sans)',
+  Oswald: '硬核新闻窄体粗黑 (Oswald)',
+  Pacifico: '阳光海滩手写体 (Pacifico)',
+  'Pinyon Script': '贵族信笺古典花体 (Pinyon Script)',
+  'Playfair Display': '时尚杂志大刊衬线 (Playfair Display)',
+  'Playwrite AT': '手写教学花体 (Playwrite AT)',
+  'Playwrite NZ Basic': '基础清晰手写体 (Playwrite NZ Basic)',
+  Prata: '精致高对比刀锋衬线 (Prata)',
+  Quicksand: '轻盈圆润极简体 (Quicksand)',
+  Raleway: '优雅高级时尚黑体 (Raleway)',
+  'Road Rage': '街头狂野毛刷涂鸦 (Road Rage)',
+  Roboto: '经典稳重现代黑体 (Roboto)',
+  'Roboto Condensed': '紧凑清晰字幕窄黑 (Roboto Condensed)',
+  'Roboto Slab': '硬派机械粗衬线 (Roboto Slab)',
+  Rowdies: '厚重圆润冲击标题 (Rowdies)',
+  'SN Pro': '柔和清晰人文无衬线 (SN Pro)',
+  'Source Serif 4 Variable': '专业出版级可变衬线 (Source Serif 4)',
+  SourceCodeVF: '等宽代码风格体 (Source Code)',
+  SourceSans3VF: '纯净专业字幕黑体 (Source Sans 3)',
+  Tapestry: '复古艺术手写衬线 (Tapestry)',
+  'TikTok Sans': '短视频爆款高辨识黑体 (TikTok Sans)',
+  'Yeseva One': '浓郁古典装饰衬线 (Yeseva One)',
+  Cinzel: '史诗感古典罗马衬线 (Cinzel)',
+  Caveat: '自然随性手写笔记体 (Caveat)',
+  Satisfy: '复古连笔签名体 (Satisfy)',
+  'Bebas Neue': '经典电影海报窄粗体 (Bebas Neue)',
+  Poppins: '现代圆润几何无衬线 (Poppins)',
+  'Abril Fatface': '高反差复古杂志大刊体 (Abril Fatface)',
+  Bangers: '美式漫画冲击爆炸体 (Bangers)',
+  'Permanent Marker': '粗马克笔手绘体 (Permanent Marker)',
+  'Amatic SC': '文艺细高涂鸦手写体 (Amatic SC)',
+  'DM Serif Display': '优雅时尚大标题衬线 (DM Serif Display)',
+  'Kaushan Script': '动感毛笔连笔体 (Kaushan Script)',
+  Sacramento: '极简纤细手写签名 (Sacramento)',
+  'Space Grotesk': '未来科技几何无衬线 (Space Grotesk)',
+  Syne: '先锋艺术宽体展示体 (Syne)',
+  Outfit: '现代圆润极简无衬线 (Outfit)',
+  'Plus Jakarta Sans': '高端现代产品标题体 (Plus Jakarta Sans)',
+  Spectral: '精致出版阅读衬线 (Spectral)',
+  'Crimson Pro': '经典书籍典雅衬线 (Crimson Pro)',
+  Rubik: '温和圆角几何黑体 (Rubik)',
+  'Work Sans': '清晰现代工作无衬线 (Work Sans)',
+  Righteous: '复古几何科幻标题体 (Righteous)',
+  'Russo One': '硬朗力量运动粗黑 (Russo One)',
+  Bungee: '街头霓虹立体海报体 (Bungee)',
+  'Titan One': '超胖圆润卡通标题 (Titan One)',
+  'Lilita One': '饱满糖果展示粗体 (Lilita One)',
+  'Archivo Black': '厚重平面广告超粗黑 (Archivo Black)',
+  'Black Ops One': '硬核军事模板体 (Black Ops One)',
+  'Bodoni Moda': '奢华高对比时尚杂志衬线 (Bodoni Moda)',
+  'Bree Serif': '温和粗衬线标题体 (Bree Serif)',
+  'Courgette': '柔和倾斜手写体 (Courgette)',
+  'Creepster': '惊悚奇幻海报体 (Creepster)',
+  'EB Garamond': '古典人文书籍衬线 (EB Garamond)',
+  'Exo 2': '流线型未来科技体 (Exo 2)',
+  'Fraunces': '柔美复古可变衬线 (Fraunces)',
+  'Gloria Hallelujah': '可爱手写涂鸦体 (Gloria Hallelujah)',
+  'Indie Flower': '清新随笔手写体 (Indie Flower)',
+  'JetBrains Mono': '清晰等宽数字代码体 (JetBrains Mono)',
+  'Kanit': '现代泰/拉丁斜切黑体 (Kanit)',
+  'Kalam': '自然马克笔手写体 (Kalam)',
+  'Libre Baskerville': '传统出版权威衬线 (Libre Baskerville)',
+  'Luckiest Guy': '美式卡通粗大标题 (Luckiest Guy)',
+  'Marcellus': '神圣古典罗马铭文体 (Marcellus)',
+  'Orbitron': '纯正科幻机甲字体 (Orbitron)',
+  'Patrick Hand': '工整学生笔记手写体 (Patrick Hand)',
+  'Philosopher': '灵性哲学感优雅衬线 (Philosopher)',
+  'Press Start 2P': '复古像素游戏体 (Press Start 2P)',
+  'Prompt': '圆润现代无衬线 (Prompt)',
+  'PT Serif': '经典稳重人文衬线 (PT Serif)',
+  'Rochester': '复古优雅连笔手写 (Rochester)',
+  'Shadows Into Light': '轻盈随性手写体 (Shadows Into Light)',
+  'Signika': '温和清晰路牌字体 (Signika)',
+  'Special Elite': '复古打字机斑驳体 (Special Elite)',
+  'Tangerine': '纤细飘逸古典花体 (Tangerine)',
+  'Teko': '高窄体育/新闻字幕体 (Teko)',
+  'Ultra': '极粗厚重维多利亚衬线 (Ultra)',
+  'Varela Round': '极简圆角无衬线 (Varela Round)',
+  'Vollkorn': '饱满有力阅读衬线 (Vollkorn)',
+  'Yellowtail': '复古美式霓虹手写体 (Yellowtail · Canva同款)',
+  'Zilla Slab': '现代工业粗衬线 (Zilla Slab)',
+  'Arvo': 'Canva 经典几何粗衬线 (Arvo)',
+  'Bitter': 'Canva 清晰报刊衬线 (Bitter)',
+  'Chewy': 'Canva 爆款俏皮卡通粗体 (Chewy)',
+  'Cinzel Decorative': 'Canva 华丽宗教装饰衬线 (Cinzel Decorative)',
+  'Comfortaa': 'Canva 极简圆润几何体 (Comfortaa)',
+  'Concert One': 'Canva 立体海报展示体 (Concert One)',
+  'DM Sans': 'Canva 爆款高级极简无衬线 (DM Sans)',
+  'Gochi Hand': 'Canva 可爱马克笔手写体 (Gochi Hand)',
+  'Handlee': 'Canva 温柔手写体 (Handlee)',
+  'Jost': 'Canva 经典 Futura 风格几何体 (Jost)',
+  'Libre Franklin': 'Canva 现代新闻黑体 (Libre Franklin)',
+  'Monoton': 'Canva 复古霓虹双线体 (Monoton)',
+  'Nothing You Could Do': 'Canva 浪漫手写签名体 (Nothing You Could Do)',
+  'Paytone One': 'Canva 醒目短视频粗黑标题 (Paytone One)',
+  'Poiret One': 'Canva 装饰艺术细高体 (Poiret One)',
+  'Questrial': 'Canva 纯净几何无衬线 (Questrial)',
+  'Reenie Beanie': 'Canva 随笔细手写体 (Reenie Beanie)',
+  'Rock Salt': 'Canva 狂野刷笔涂鸦体 (Rock Salt)',
+  'Shrikhand': 'Canva 复古波普粗斜体 (Shrikhand)',
+  'Six Caps': 'Canva 超窄电影海报体 (Six Caps)',
+  'Ubuntu': 'Canva 经典圆角科技黑体 (Ubuntu)',
+  'Yanone Kaffeesatz': 'Canva 窄高杂志标题体 (Yanone Kaffeesatz)',
+  'Alegreya': 'Canva 典雅人文书卷衬线 (Alegreya)',
+};
+
+const GOOGLE_FONT_FAMILIES = [
+  'Alfa+Slab+One', 'Allura', 'Anton', 'Archivo:wght@400;700', 'Archivo+Black', 'Arimo:wght@400;700',
+  'Asap+Condensed:wght@400;700', 'Bad+Script', 'Baloo+2:wght@400;700', 'Barlow+Condensed:wght@400;700',
+  'Be+Vietnam+Pro:wght@400;700', 'Bricolage+Grotesque:wght@400;700', 'Calistoga', 'Carattere',
+  'Cormorant+Garamond:wght@400;700', 'Dancing+Script:wght@400;700', 'Fira+Sans:wght@400;700',
+  'Fjalla+One', 'Francois+One', 'Fredoka:wght@400;700', 'Gelasio:wght@400;700', 'Great+Vibes',
+  'Inter:wght@400;700', 'Josefin+Sans:wght@400;700', 'Lato:wght@400;700', 'Lobster',
+  'Lora:wght@400;700', 'Manrope:wght@400;700', 'Merienda:wght@400;700', 'Merriweather:wght@400;700',
+  'Montserrat:wght@400;700', 'Noto+Sans:wght@400;700', 'Noto+Serif:wght@400;700',
+  'Nunito:wght@400;700', 'Open+Sans:wght@400;700', 'Oswald:wght@400;700', 'Pacifico',
+  'Pinyon+Script', 'Playfair+Display:wght@400;700', 'Prata', 'Quicksand:wght@400;700',
+  'Raleway:wght@400;700', 'Road+Rage', 'Roboto:wght@400;700', 'Roboto+Condensed:wght@400;700',
+  'Roboto+Slab:wght@400;700', 'Rowdies:wght@400;700', 'Source+Serif+4:wght@400;700',
+  'Tapestry', 'Yeseva+One', 'Cinzel:wght@400;700', 'Caveat:wght@400;700', 'Satisfy',
+  'Bebas+Neue', 'Poppins:wght@400;700', 'Abril+Fatface', 'Bangers', 'Permanent+Marker',
+  'Amatic+SC:wght@400;700', 'DM+Serif+Display', 'Kaushan+Script', 'Sacramento',
+  'Space+Grotesk:wght@400;700', 'Syne:wght@400;700', 'Outfit:wght@400;700', 'Plus+Jakarta+Sans:wght@400;700',
+  'Spectral:wght@400;700', 'Crimson+Pro:wght@400;700', 'Rubik:wght@400;700', 'Work+Sans:wght@400;700',
+  'Righteous', 'Russo+One', 'Bungee', 'Titan+One', 'Lilita+One', 'Black+Ops+One',
+  'Bodoni+Moda:wght@400;700', 'Bree+Serif', 'Courgette', 'EB+Garamond:wght@400;700', 'Exo+2:wght@400;700',
+  'Fraunces:wght@400;700', 'Gloria+Hallelujah', 'Indie+Flower', 'JetBrains+Mono:wght@400;700',
+  'Kanit:wght@400;700', 'Kalam:wght@400;700', 'Libre+Baskerville:wght@400;700', 'Luckiest+Guy',
+  'Marcellus', 'Orbitron:wght@400;700', 'Patrick+Hand', 'Philosopher:wght@400;700',
+  'Press+Start+2P', 'Prompt:wght@400;700', 'PT+Serif:wght@400;700', 'Rochester',
+  'Shadows+Into+Light', 'Signika:wght@400;700', 'Special+Elite', 'Tangerine:wght@400;700',
+  'Teko:wght@400;700', 'Ultra', 'Varela+Round', 'Vollkorn:wght@400;700', 'Yellowtail', 'Zilla+Slab:wght@400;700',
+  'Arvo:wght@400;700', 'Bitter:wght@400;700', 'Chewy', 'Cinzel+Decorative:wght@400;700', 'Comfortaa:wght@400;700',
+  'Concert+One', 'DM+Sans:wght@400;700', 'Gochi+Hand', 'Handlee', 'Jost:wght@400;700', 'Libre+Franklin:wght@400;700',
+  'Monoton', 'Nothing+You+Could+Do', 'Paytone+One', 'Poiret+One', 'Questrial', 'Reenie+Beanie',
+  'Rock+Salt', 'Shrikhand', 'Six+Caps', 'Ubuntu:wght@400;700', 'Yanone+Kaffeesatz:wght@400;700', 'Alegreya:wght@400;700',
 ];
+
+let googleFontsInjected = false;
+function ensureGoogleFontsStylesheet() {
+  if (googleFontsInjected || typeof document === 'undefined') return;
+  googleFontsInjected = true;
+  const link = document.createElement('link');
+  link.rel = 'stylesheet';
+  link.href = `https://fonts.googleapis.com/css2?${GOOGLE_FONT_FAMILIES.map((f) => `family=${f}`).join('&')}&display=swap`;
+  document.head.appendChild(link);
+}
+
+const DEFAULT_CLOUD_FONTS = Object.keys(FONT_STYLE_DESC);
+const loadedCloudFontFaces = new Set<string>();
+const pendingCloudFontFaces = new Set<string>();
 
 const TEXT_SWATCHES = ['#FFFFFF', '#FEF08A', '#FDE047', '#1E293B', '#7C2D12', '#F472B6'];
 const HIGHLIGHT_SWATCHES = ['#FACC15', '#FB923C', '#38BDF8', '#4ADE80', '#F43F5E', '#A855F7'];
@@ -241,7 +415,7 @@ export function SubtitleEditorModal({
   };
   const [savedSnapshot, setSavedSnapshot] = useState<CustomSubtitleStyle | null>(() => loadSavedStyle());
   const [st, setSt] = useState<CustomSubtitleStyle>(() => ({ ...defaultStyle, ...savedSnapshot, ...initialStyle }));
-  const [stageBg, setStageBg] = useState<'neutral' | 'warm' | 'bright'>('neutral');
+  const [stageBg, setStageBg] = useState<'neutral' | 'dark' | 'warm' | 'bright'>('neutral');
   const [customBgUrl, setCustomBgUrl] = useState<string | null>(null);
   const [customBgIsVideo, setCustomBgIsVideo] = useState(false);
   const [sample5s, setSample5s] = useState(false);
@@ -249,10 +423,71 @@ export function SubtitleEditorModal({
   const [uploadedFontName, setUploadedFontName] = useState<string>('');
   const [fontPickerOpen, setFontPickerOpen] = useState(false);
   const [fontSearch, setFontSearch] = useState('');
+  const [cloudFontNames, setCloudFontNames] = useState<string[]>(() => {
+    const mapKeys = Object.keys((window.__vnFontsMap as Record<string, unknown>) || {});
+    return [...new Set([...mapKeys, ...DEFAULT_CLOUD_FONTS])];
+  });
+  const [fontLoadTick, setFontLoadTick] = useState(0);
   const [tick, setTick] = useState(0);
   const bgInputRef = useRef<HTMLInputElement>(null);
   const fontInputRef = useRef<HTMLInputElement>(null);
   const firstMountRef = useRef(true);
+
+  const ensureRealFontFace = (family: string) => {
+    if (!family || loadedCloudFontFaces.has(family) || pendingCloudFontFaces.has(family)) return;
+    const fMap = (window.__vnFontsMap as Record<string, { web_ttf?: string }> | undefined) || {};
+    const entry = fMap[family];
+    const webTtf = entry?.web_ttf;
+    if (!webTtf) return;
+    pendingCloudFontFaces.add(family);
+    const face = new FontFace(family, `url(/api/subtitle-cloud/font-file?path=${encodeURIComponent(webTtf)})`);
+    face
+      .load()
+      .then((loaded) => {
+        document.fonts.add(loaded);
+        loadedCloudFontFaces.add(family);
+        setFontLoadTick((n) => n + 1);
+      })
+      .catch(() => {})
+      .finally(() => {
+        pendingCloudFontFaces.delete(family);
+      });
+  };
+
+  useEffect(() => {
+    ensureGoogleFontsStylesheet();
+    const mapKeys = Object.keys((window.__vnFontsMap as Record<string, unknown>) || {});
+    if (mapKeys.length > 0) {
+      setCloudFontNames([...new Set([...mapKeys, ...DEFAULT_CLOUD_FONTS])]);
+      if (st.fontFamily) ensureRealFontFace(st.fontFamily);
+    } else {
+      fetch('/api/subtitle-cloud/fonts')
+        .then((r) => (r.ok ? r.json() : null))
+        .then((j) => {
+          const obj = (j?.fonts || j) as Record<string, unknown> | null;
+          if (obj && typeof obj === 'object') {
+            const keys = Object.keys(obj);
+            if (keys.length > 0) {
+              window.__vnFontsMap = obj;
+              setCloudFontNames([...new Set([...keys, ...DEFAULT_CLOUD_FONTS])]);
+              if (st.fontFamily) ensureRealFontFace(st.fontFamily);
+            }
+          }
+        })
+        .catch(() => {});
+    }
+  }, []);
+
+  useEffect(() => {
+    if (st.fontFamily) ensureRealFontFace(st.fontFamily);
+  }, [st.fontFamily]);
+
+  useEffect(() => {
+    if (!fontPickerOpen) return;
+    for (const fam of cloudFontNames.slice(0, 60)) {
+      ensureRealFontFace(fam);
+    }
+  }, [fontPickerOpen, cloudFontNames]);
 
   useEffect(() => {
     if (firstMountRef.current) {
@@ -413,9 +648,11 @@ export function SubtitleEditorModal({
                 background:
                   stageBg === 'neutral'
                     ? 'radial-gradient(circle at 50% 35%, #5b6e52 0%, #2b3525 50%, #121512 100%)'
-                    : stageBg === 'warm'
-                      ? 'radial-gradient(circle at 50% 35%, #6b3d1e 0%, #26160c 55%, #0c0907 100%)'
-                      : 'radial-gradient(circle at 50% 35%, #8a94a0 0%, #4b5563 55%, #1f2937 100%)',
+                    : stageBg === 'dark'
+                      ? 'radial-gradient(circle at 50% 35%, #1e2430 0%, #0d1017 60%, #05070a 100%)'
+                      : stageBg === 'warm'
+                        ? 'radial-gradient(circle at 50% 35%, #6b3d1e 0%, #26160c 55%, #0c0907 100%)'
+                        : 'radial-gradient(circle at 50% 35%, #8a94a0 0%, #4b5563 55%, #1f2937 100%)',
               }}
             >
               {customBgUrl &&
@@ -561,9 +798,10 @@ export function SubtitleEditorModal({
               )}
             </div>
 
-            <div className="grid grid-cols-3 gap-1.5">
+            <div className="grid grid-cols-4 gap-1.5">
               {[
                 { id: 'neutral', label: '中调实景' },
+                { id: 'dark', label: '深色暗底' },
                 { id: 'warm', label: '暖色夜景' },
                 { id: 'bright', label: '亮景实拍' },
               ].map((b) => (
@@ -638,6 +876,9 @@ export function SubtitleEditorModal({
                         >
                           <Upload className="h-3 w-3" /> 上传字体
                         </button>
+                        <span className="rounded-lg border border-zinc-700 bg-zinc-950 px-2 py-1 text-[10px] text-zinc-400">
+                          {cloudFontNames.length} 款可用字体
+                        </span>
                       </div>
                     </div>
 
@@ -649,10 +890,12 @@ export function SubtitleEditorModal({
                       >
                         <div>
                           <div className="text-sm font-semibold text-zinc-100" style={{ fontFamily: st.fontFamily || 'Playfair Display' }}>
-                            {uploadedFontName || st.fontFamily || 'Playfair Display'}
+                            Panatilihing payapa ang puso
                           </div>
                           <div className="text-[10px] text-zinc-400">
-                            {FONT_PRESETS.find((f) => f.family === st.fontFamily)?.desc || `当前字体：${st.fontFamily || '默认'}`}
+                            {uploadedFontName
+                              ? `自定义上传字体 (${uploadedFontName})`
+                              : FONT_STYLE_DESC[st.fontFamily || ''] || st.fontFamily || 'Playfair Display'}
                           </div>
                         </div>
                         <span className="text-zinc-400">▾</span>
@@ -666,30 +909,46 @@ export function SubtitleEditorModal({
                             placeholder="搜索字体名或风格（如 衬线 / 手写 / Lora）..."
                             className="mb-2 w-full rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-100"
                           />
-                          <div className="max-h-56 space-y-1 overflow-y-auto pr-1">
-                            {FONT_PRESETS.filter(
-                              (f) =>
-                                !fontSearch.trim() ||
-                                f.family.toLowerCase().includes(fontSearch.toLowerCase()) ||
-                                f.desc.toLowerCase().includes(fontSearch.toLowerCase())
-                            ).map((f) => (
-                              <button
-                                key={f.family}
-                                type="button"
-                                onClick={() => {
-                                  setSt({ ...st, fontFamily: f.family });
-                                  setFontPickerOpen(false);
-                                }}
-                                className={`w-full rounded-lg px-2.5 py-2 text-left transition ${
-                                  st.fontFamily === f.family ? 'bg-amber-600/25 border border-amber-500/60' : 'hover:bg-zinc-800'
-                                }`}
-                              >
-                                <div className="text-sm font-semibold text-zinc-100" style={{ fontFamily: f.family }}>
-                                  Panatilihing payapa ang puso
-                                </div>
-                                <div className="text-[10px] text-zinc-400">{f.desc}</div>
-                              </button>
-                            ))}
+                          <div className="max-h-60 space-y-1 overflow-y-auto pr-1">
+                            {cloudFontNames
+                              .map((family) => ({
+                                family,
+                                desc: FONT_STYLE_DESC[family] || family,
+                              }))
+                              .filter(
+                                (f) =>
+                                  !fontSearch.trim() ||
+                                  f.family.toLowerCase().includes(fontSearch.toLowerCase()) ||
+                                  f.desc.toLowerCase().includes(fontSearch.toLowerCase())
+                              )
+                              .map((f) => (
+                                <button
+                                  key={`${f.family}-${fontLoadTick}`}
+                                  type="button"
+                                  onClick={() => {
+                                    ensureRealFontFace(f.family);
+                                    if (window.__vnBridge?.ensureFontLoaded && window.__vnFontsMap) {
+                                      try {
+                                        window.__vnBridge.ensureFontLoaded(f.family, window.__vnFontsMap);
+                                      } catch {}
+                                    }
+                                    setUploadedFontName('');
+                                    setSt({ ...st, fontFamily: f.family });
+                                    setFontPickerOpen(false);
+                                  }}
+                                  className={`w-full rounded-lg px-2.5 py-2 text-left transition ${
+                                    st.fontFamily === f.family ? 'bg-amber-600/25 border border-amber-500/60' : 'hover:bg-zinc-800'
+                                  }`}
+                                >
+                                  <div
+                                    className="text-base leading-snug text-zinc-100"
+                                    style={{ fontFamily: `"${f.family}", sans-serif`, fontWeight: 400 }}
+                                  >
+                                    Panatilihing payapa ang puso
+                                  </div>
+                                  <div className="text-[10px] text-zinc-400">{f.desc}</div>
+                                </button>
+                              ))}
                           </div>
                         </div>
                       )}
@@ -780,6 +1039,24 @@ export function SubtitleEditorModal({
                       </div>
                       <input type="range" min={-2} max={12} value={st.letterSpacingPx ?? 0} onChange={(e) => setSt({ ...st, letterSpacingPx: Number(e.target.value) })} className="w-full accent-amber-500" />
                     </label>
+                    {kind === 'scroll' && (
+                      <>
+                        <label className="space-y-1">
+                          <div className="flex justify-between">
+                            <span className="text-zinc-400">卡片宽度</span>
+                            <span className="font-mono text-zinc-200">{st.cardWidthPercent ?? 92}%</span>
+                          </div>
+                          <input type="range" min={60} max={100} value={st.cardWidthPercent ?? 92} onChange={(e) => setSt({ ...st, cardWidthPercent: Number(e.target.value) })} className="w-full accent-amber-500" />
+                        </label>
+                        <label className="space-y-1">
+                          <div className="flex justify-between">
+                            <span className="text-zinc-400">卡片高度</span>
+                            <span className="font-mono text-zinc-200">{st.cardHeightPercent ?? 86}%</span>
+                          </div>
+                          <input type="range" min={50} max={100} value={st.cardHeightPercent ?? 86} onChange={(e) => setSt({ ...st, cardHeightPercent: Number(e.target.value) })} className="w-full accent-amber-500" />
+                        </label>
+                      </>
+                    )}
                   </div>
 
                   {/* Text & Outline */}
@@ -818,17 +1095,15 @@ export function SubtitleEditorModal({
                         {kind === 'scroll' ? '启用卡片底板' : '启用字幕底框'}
                       </label>
                       <div className="flex items-center gap-2">
-                        {kind === 'scroll' && (
-                          <button
-                            type="button"
-                            onClick={() => setSt({ ...st, keepOriginalSkin: !st.keepOriginalSkin })}
-                            className={`rounded-lg border px-2 py-0.5 text-[10px] ${
-                              st.keepOriginalSkin ? 'border-amber-500/60 bg-amber-500/15 text-amber-300' : 'border-zinc-700 text-zinc-400'
-                            }`}
-                          >
-                            保留原皮肤
-                          </button>
-                        )}
+                        <button
+                          type="button"
+                          onClick={() => setSt({ ...st, keepOriginalSkin: !st.keepOriginalSkin })}
+                          className={`rounded-lg border px-2 py-0.5 text-[10px] ${
+                            st.keepOriginalSkin !== false ? 'border-amber-500/60 bg-amber-500/15 text-amber-300' : 'border-zinc-700 text-zinc-400'
+                          }`}
+                        >
+                          {kind === 'scroll' ? '保留原皮肤' : '保留原渐变'}
+                        </button>
                         <label className="flex items-center gap-1.5 text-zinc-400">
                           {kind === 'scroll' ? '底板色' : '底框色'}{' '}
                           <input type="color" value={st.bgColor || '#1E3A8A'} onChange={(e) => setSt({ ...st, bgColor: e.target.value })} className="h-6 w-8 rounded bg-transparent" />
@@ -969,16 +1244,29 @@ export function SubtitleEditorModal({
             </div>
 
             <div className="space-y-1.5">
-              <button
-                type="button"
-                onClick={() => {
-                  navigator.clipboard.writeText(effectiveCode);
-                  showToast(`已复制编号 ${effectiveCode}`);
-                }}
-                className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-zinc-700 bg-zinc-900 py-2.5 font-medium text-zinc-200 hover:bg-zinc-800"
-              >
-                <Copy className="h-3.5 w-3.5" /> 复制编号 {effectiveCode}
-              </button>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    navigator.clipboard.writeText(effectiveCode);
+                    showToast(`已复制编号 ${effectiveCode}`);
+                  }}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-zinc-700 bg-zinc-900 py-2.5 font-medium text-zinc-200 hover:bg-zinc-800"
+                >
+                  <Copy className="h-3.5 w-3.5" /> 复制编号 {effectiveCode}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const { raw: _r, ...cleanParams } = st;
+                    navigator.clipboard.writeText(JSON.stringify({ code: effectiveCode, ...cleanParams }, null, 2));
+                    showToast(`已复制 ${effectiveCode} 完整参数 JSON`);
+                  }}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-zinc-700 bg-zinc-900 py-2.5 font-medium text-zinc-200 hover:bg-zinc-800"
+                >
+                  <Copy className="h-3.5 w-3.5" /> 复制完整参数
+                </button>
+              </div>
               {hasUnsavedChanges && (
                 <div className="text-center text-[11px] text-amber-400">
                   当前调整尚未保存，点「💾 保存我的调整」后，下次打开这一款会自动恢复。

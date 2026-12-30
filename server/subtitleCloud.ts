@@ -275,6 +275,7 @@ export function removeSubtitleCloudUrl(rawUrl: string): SubtitleCloudConfig {
 }
 
 export function disconnectSubtitleCloud() {
+  clearCloudCatalogCache();
   setSetting('subtitle_cloud_config', { url: '', urls: [], libraries: [], connected: false });
 }
 
@@ -296,6 +297,13 @@ export interface CloudCatalogItem {
   style?: Record<string, unknown>;
 }
 
+const catalogMemCache = new Map<string, { at: number; data: unknown }>();
+const CATALOG_CACHE_TTL_MS = 60_000;
+
+export function clearCloudCatalogCache() {
+  catalogMemCache.clear();
+}
+
 export async function fetchCloudCatalog(params: {
   cat?: string;
   sort?: string;
@@ -312,12 +320,24 @@ export async function fetchCloudCatalog(params: {
     return { ok: true, total: 0, category_counts: {}, items: [] };
   }
 
+  const cacheKey = `${baseUrls.join(',')}|${params.cat || ''}|${params.sort || ''}|${params.q || ''}|${offset}|${limit}|${params.priority || ''}`;
+  const cached = catalogMemCache.get(cacheKey);
+  if (cached && Date.now() - cached.at < CATALOG_CACHE_TTL_MS) {
+    return cached.data as {
+      ok: boolean;
+      total: number;
+      category_counts: Record<string, number>;
+      items: Array<CloudCatalogItem & { _cloudBaseUrl: string; _cloudLabel: string }>;
+    };
+  }
+
   if (baseUrls.length === 1) {
     const baseUrl = baseUrls[0];
     const sp = new URLSearchParams();
     if (params.cat && params.cat !== 'all') sp.set('category', params.cat);
     if (params.sort) sp.set('sort', params.sort);
-    if (params.q) sp.set('q', params.q);
+    const effectiveQ = params.q || (params.cat === '覆层' ? 'O-' : '');
+    if (effectiveQ) sp.set('q', effectiveQ);
     sp.set('offset', String(offset));
     sp.set('limit', String(limit));
 
@@ -333,11 +353,17 @@ export async function fetchCloudCatalog(params: {
       items: CloudCatalogItem[];
     };
     const label = deriveLibraryLabel(baseUrl);
-    return {
+    let singleItems = (data.items || []).map((it) => ({ ...it, _cloudBaseUrl: baseUrl, _cloudLabel: label }));
+    if (params.cat === '粒子特效') {
+      singleItems = singleItems.filter((it) => !(/框/.test(String(it.name || '')) && !/粒子/.test(String(it.name || ''))));
+    }
+    const singleRes = {
       ...data,
       category_counts: normalizeCategoryCounts(data.category_counts),
-      items: (data.items || []).map((it) => ({ ...it, _cloudBaseUrl: baseUrl, _cloudLabel: label })),
+      items: singleItems,
     };
+    catalogMemCache.set(cacheKey, { at: Date.now(), data: singleRes });
+    return singleRes;
   }
 
   // Multi-library merge: if a priority library is pinned, place its items FIRST at the top
@@ -354,7 +380,8 @@ export async function fetchCloudCatalog(params: {
       const sp = new URLSearchParams();
       if (params.cat && params.cat !== 'all') sp.set('category', params.cat);
       if (params.sort) sp.set('sort', params.sort);
-      if (params.q) sp.set('q', params.q);
+      const effectiveQ = params.q || (params.cat === '覆层' ? 'O-' : '');
+      if (effectiveQ) sp.set('q', effectiveQ);
       sp.set('offset', String(isPriority ? offset : perOffset));
       sp.set('limit', String(isPriority ? limit : perLimit));
       const resp = await fetch(`${baseUrl}/api/v1/items?${sp.toString()}`, {
@@ -402,12 +429,19 @@ export async function fetchCloudCatalog(params: {
     }
   }
 
-  return {
+  const finalItems =
+    params.cat === '粒子特效'
+      ? mergedItems.filter((it) => !(/框/.test(String(it.name || '')) && !/粒子/.test(String(it.name || ''))))
+      : mergedItems;
+
+  const multiRes = {
     ok: true,
     total,
     category_counts: categoryCounts,
-    items: mergedItems.slice(0, limit),
+    items: finalItems.slice(0, limit),
   };
+  catalogMemCache.set(cacheKey, { at: Date.now(), data: multiRes });
+  return multiRes;
 }
 
 export async function fetchCloudItem(code: string) {
@@ -428,6 +462,35 @@ export async function fetchCloudFonts() {
     throw new Error(`远程字体列表获取失败 (HTTP ${resp.status})`);
   }
   return (await resp.json()) as { ok: boolean; count: number; fonts: Record<string, unknown> };
+}
+
+export async function fetchCloudFontFile(relPath: string): Promise<string> {
+  const clean = relPath.replace(/^\/+/, '').replace(/\\/g, '/');
+  if (!clean.startsWith('fonts/') || clean.includes('..') || !/\.(ttf|otf|woff2?)$/i.test(clean)) {
+    throw new Error('无效字体路径');
+  }
+  const fontCacheDir = path.join(SUBTITLE_CACHE_DIR, 'fonts');
+  fs.mkdirSync(fontCacheDir, { recursive: true });
+  const localPath = path.join(fontCacheDir, path.basename(clean));
+  if (fs.existsSync(localPath) && fs.statSync(localPath).size > 256) {
+    return localPath;
+  }
+  const urls = requireCloudBaseUrls();
+  for (const baseUrl of urls) {
+    try {
+      const resp = await fetch(`${baseUrl}/r2/${clean}`, { headers: HEADERS, signal: AbortSignal.timeout(15000) });
+      if (resp.ok) {
+        const buf = Buffer.from(await resp.arrayBuffer());
+        if (buf.length > 256) {
+          fs.writeFileSync(localPath, buf);
+          return localPath;
+        }
+      }
+    } catch {
+      // try next library
+    }
+  }
+  throw new Error(`字体文件下载失败: ${clean}`);
 }
 
 export async function fetchCloudPlan(planCode: string) {
@@ -516,14 +579,33 @@ export async function importCloudItemToLocal(item: CloudCatalogItem & { _cloudBa
 
   let effectAssetId: string | null = null;
   let localPreviewUrl: string | undefined = item.assets?.poster_url ?? undefined;
-  const mediaRemote = item.assets?.webm_alpha_url || item.assets?.poster_url;
-  if (mediaRemote) {
+  const assetsExtra = item.assets as Record<string, string | null | undefined> | undefined;
+  const mediaCandidates = [
+    item.assets?.webm_alpha_url,
+    assetsExtra?.preview_webm_url,
+    item.assets?.poster_url,
+  ].filter((u): u is string => Boolean(u));
+  let downloadedMedia: { filePath: string; url: string } | null = null;
+  for (const candidate of mediaCandidates) {
+    const ext = candidate.toLowerCase().includes('.webm') ? '.webm' : '.png';
+    try {
+      const dl = await downloadToCacheIfNeeded(candidate, `${item.id}${ext}`);
+      downloadedMedia = { filePath: dl.filePath, url: candidate };
+      break;
+    } catch {
+      // Try next fallback URL if remote R2 returns 404
+    }
+  }
+  if (mediaCandidates.length > 0 && !downloadedMedia) {
+    throw new Error(`该远程素材文件在资源库中不存在或已失效 (${item.id})，请换一个素材`);
+  }
+  if (downloadedMedia) {
+    const mediaRemote = downloadedMedia.url;
     const ext = mediaRemote.toLowerCase().includes('.webm') ? '.webm' : '.png';
-    const dl = await downloadToCacheIfNeeded(mediaRemote, `${item.id}${ext}`);
-    cachedFiles.push(dl.filePath);
+    cachedFiles.push(downloadedMedia.filePath);
     const mediaFilename = `cloud-${item.id.replace(/[^a-zA-Z0-9._-]/g, '_')}${ext}`;
     const mediaCopy = path.join(MEDIA_DIR, mediaFilename);
-    if (!fs.existsSync(mediaCopy)) fs.copyFileSync(dl.filePath, mediaCopy);
+    if (!fs.existsSync(mediaCopy)) fs.copyFileSync(downloadedMedia.filePath, mediaCopy);
     const kind =
       item.category === '动态边框'
         ? 'border'
