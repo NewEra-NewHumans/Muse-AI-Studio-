@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { api } from '../api';
+import { LANG_OPTIONS, useT, type AppLang } from '../i18n';
 import { useMuseStore } from '../store/useMuseStore';
 import type { AgentConfig, AssetItem, BatchJob, ModelProvider, MuseAccount, PromptTemplate } from '../types';
 
@@ -729,6 +730,7 @@ export function TaskCenterView() {
 
 export function SettingsView() {
   const { showToast, lang, setLang } = useMuseStore();
+  const { t } = useT();
   const [providers, setProviders] = useState<ModelProvider[]>([]);
   const [agentCfg, setAgentCfg] = useState<AgentConfig | null>(null);
   const [testResult, setTestResult] = useState<string | null>(null);
@@ -742,15 +744,22 @@ export function SettingsView() {
     <div className="h-full overflow-y-auto bg-zinc-950 p-6">
       <div className="mx-auto max-w-5xl space-y-6 text-xs">
         <div className="flex items-center justify-between">
-          <h2 className="text-lg font-bold text-zinc-100">系统设置与接口管理</h2>
+          <h2 className="text-lg font-bold text-zinc-100">{t('settings_title')}</h2>
           <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setLang(lang === 'zh' ? 'en' : 'zh')}
-              className="rounded-xl border border-zinc-700 px-3 py-1.5 hover:bg-zinc-800"
-            >
-              界面语言：{lang === 'zh' ? '简体中文' : 'English'}
-            </button>
+            <label className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-zinc-200">
+              <span>{t('ui_lang')}：</span>
+              <select
+                value={lang}
+                onChange={(e) => setLang(e.target.value as AppLang)}
+                className="bg-transparent text-zinc-100 outline-none cursor-pointer"
+              >
+                {LANG_OPTIONS.map((opt) => (
+                  <option key={opt.id} value={opt.id} className="bg-zinc-900 text-zinc-100">
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </label>
             <button
               type="button"
               onClick={async () => {
@@ -759,7 +768,7 @@ export function SettingsView() {
               }}
               className="inline-flex items-center gap-1.5 rounded-xl bg-zinc-800 px-3 py-1.5 hover:bg-zinc-700"
             >
-              <Database className="h-3.5 w-3.5" /> 立即备份数据库
+              <Database className="h-3.5 w-3.5" /> {t('backup_db')}
             </button>
           </div>
         </div>

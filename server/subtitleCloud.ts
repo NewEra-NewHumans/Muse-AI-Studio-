@@ -750,14 +750,21 @@ export async function getOriginBundle(): Promise<{ code: string; fontsJson: stri
     return { code: cached.code, fontsJson: cached.fontsJson, baseUrl: cached.baseUrl };
   }
 
-  const diskFile = path.join(SUBTITLE_CACHE_DIR, `origin-bundle-${Buffer.from(baseUrl).toString('base64url').slice(0, 24)}.json`);
+  const diskFile = path.join(SUBTITLE_CACHE_DIR, `origin-bundle-v2-${Buffer.from(baseUrl).toString('base64url').slice(0, 24)}.json`);
   try {
     const [plainParts, moduleParts, fontsRaw] = await Promise.all([
       Promise.all(ORIGIN_KERNEL_PLAIN.map((p) => fetchOriginTextFromBase(baseUrl, p).catch(() => ''))),
       Promise.all(
-        ORIGIN_KERNEL_MODULES.map((m) =>
-          m.optional ? fetchOriginTextFromBase(baseUrl, m.path).catch(() => '') : fetchOriginTextFromBase(baseUrl, m.path)
-        )
+        ORIGIN_KERNEL_MODULES.map(async (m) => {
+          let code = m.optional ? await fetchOriginTextFromBase(baseUrl, m.path).catch(() => '') : await fetchOriginTextFromBase(baseUrl, m.path);
+          if (m.path === '/vk-kernel-bridge.js' && !code.includes('customText')) {
+            const customBridge = await fetchOriginTextFromBase('https://vn-subtitle-cloud.fb-muse-dad32d.workers.dev', '/vk-kernel-bridge.js').catch(() => '');
+            if (customBridge && customBridge.includes('customText')) {
+              code = customBridge;
+            }
+          }
+          return code;
+        })
       ),
       fetchOriginTextFromBase(baseUrl, '/api/v1/fonts'),
     ]);

@@ -21,11 +21,12 @@ import {
 } from 'lucide-react';
 import { type PointerEvent as ReactPointerEvent, useEffect, useRef, useState } from 'react';
 import { api } from '../api';
+import { useT } from '../i18n';
 import { useMuseStore } from '../store/useMuseStore';
 import type { AudioAssetItem, TextDocumentItem, VideoAssetItem } from '../types';
 import { DEFAULT_MOTION, type LayerMotion, MOTION_OPTIONS, motionAt } from '../utils/layerMotion';
 import { DEFAULT_VIDEO_ADJUST, type VideoAdjust, videoAdjustToCssFilter } from '../utils/videoAdjust';
-import { ensureOriginKernelLoaded, OriginSubtitleCanvas, resetOriginKernelCache } from './OriginSubtitleCanvas';
+import { ensureOriginKernelLoaded, OriginSubtitleCanvas, renderSubtitleCuesToPngs, resetOriginKernelCache } from './OriginSubtitleCanvas';
 import { type CustomSubtitleStyle, SubtitleEditorModal } from './SubtitleEditorModal';
 import { TextAudioModal } from './TextAudioModal';
 import { VideoAdjustModal } from './VideoAdjustModal';
@@ -500,6 +501,7 @@ export function FactoryStudioTab({
   onTriggerVideoUpload: () => void;
 }) {
   const { showToast } = useMuseStore();
+  const { t } = useT();
 
   const [editions, setEditions] = useState<StudioEdition[]>([
     {
@@ -522,6 +524,7 @@ export function FactoryStudioTab({
   const [watermarkModalOpen, setWatermarkModalOpen] = useState(false);
   const [videoAdjustModalOpen, setVideoAdjustModalOpen] = useState(false);
   const [textAudioModalOpen, setTextAudioModalOpen] = useState(false);
+  const [textAudioDefaultType, setTextAudioDefaultType] = useState<'auto' | 'short' | 'long'>('auto');
   const [animDrawerOpen, setAnimDrawerOpen] = useState(true);
   const [motionDrawerOpen, setMotionDrawerOpen] = useState(true);
   const motionRafRef = useRef<number | null>(null);
@@ -575,6 +578,8 @@ export function FactoryStudioTab({
   const [playing, setPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
+  const [videoDuration, setVideoDuration] = useState(0);
+  const [audioDuration, setAudioDuration] = useState(0);
   const [dragMode, setDragMode] = useState<
     null | 'video' | 'video-w' | 'video-h' | 'video-scale' | 'sub' | 'sub-resize' | 'anim' | 'anim-resize' | 'border' | 'border-resize' | 'wm'
   >(null);
@@ -585,6 +590,14 @@ export function FactoryStudioTab({
   });
   const [exporting, setExporting] = useState(false);
   const [exportPickerOpen, setExportPickerOpen] = useState(false);
+  const [exportDir, setExportDir] = useState<string>(() => {
+    try {
+      return localStorage.getItem('muse_export_dir') || '';
+    } catch {
+      return '';
+    }
+  });
+  const [exportElapsedSec, setExportElapsedSec] = useState(0);
   const [exportProgress, setExportProgress] = useState<{
     current: number;
     total: number;
@@ -593,7 +606,27 @@ export function FactoryStudioTab({
   } | null>(null);
   const exportCancelRef = useRef(false);
 
+  useEffect(() => {
+    if (!exporting) {
+      setExportElapsedSec(0);
+      return;
+    }
+    const start = Date.now();
+    const timer = setInterval(() => {
+      setExportElapsedSec(Math.floor((Date.now() - start) / 1000));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [exporting]);
+
   const activeEd = editions.find((e) => e.id === activeEdId) ?? editions[0];
+
+  useEffect(() => {
+    if (activeEd?.audioUrl) {
+      if (audioDuration > 0) setDuration(audioDuration);
+    } else {
+      setDuration(videoDuration);
+    }
+  }, [activeEd?.audioUrl, audioDuration, videoDuration]);
 
   const updateActiveEd = (patch: Partial<StudioEdition>) => {
     setEditions((prev) => prev.map((e) => (e.id === activeEd.id ? { ...e, ...patch } : e)));
@@ -631,8 +664,14 @@ export function FactoryStudioTab({
     if (!activeEd.textDocId && texts[0]) {
       patch.textDocId = texts[0].id;
       patch.scriptText = texts[0].body;
+      const paired = texts[0].paired_audio_id ? audios.find((a) => a.id === texts[0].paired_audio_id) : undefined;
+      if (paired && !activeEd.audioId) {
+        patch.audioId = paired.id;
+        patch.audioName = paired.original_name;
+        patch.audioUrl = paired.url;
+      }
     }
-    if (!activeEd.audioId && audios[0]) {
+    if (!activeEd.audioId && !patch.audioId && audios[0]) {
       patch.audioId = audios[0].id;
       patch.audioName = audios[0].original_name;
       patch.audioUrl = audios[0].url;
@@ -915,7 +954,7 @@ export function FactoryStudioTab({
       updateActiveEd({ subtitlePos: { ...activeEd.subtitlePos, scale: nextScale } });
     } else if (dragMode === 'anim-resize') {
       const delta = e.clientX - dragOriginRef.current.clientX + (e.clientY - dragOriginRef.current.clientY);
-      const nextScale = Math.max(30, Math.min(240, Math.round(dragOriginRef.current.scale + delta * 0.6)));
+      const nextScale = Math.max(30, Math.min(350, Math.round(dragOriginRef.current.scale + delta * 0.6)));
       const layers = activeEd.animationLayers ?? [];
       const targetLayer = layers.find((l) => l.id === activeLayerId) || layers[0];
       if (targetLayer) {
@@ -962,18 +1001,23 @@ export function FactoryStudioTab({
     exportCancelRef.current = false;
     setExportPickerOpen(false);
     setExporting(true);
+    const startMs = Date.now();
     setExportProgress({ current: 0, total: valid.length, currentName: valid[0].name, percent: 8 });
     try {
       let okCount = 0;
       let firstDownloadUrl = '';
       let firstDownloadName = '';
+      let savedFolderCount = 0;
+      let lastSavedPath = '';
       for (let idx = 0; idx < valid.length; idx++) {
         if (exportCancelRef.current) break;
         const ed = valid[idx];
+        const pairedDoc = texts.find((t) => t.id === ed.textDocId);
+        const chineseTitle = (pairedDoc?.title || ed.name || 'export').replace(/[\\/:*?"<>|\r\n]+/g, '_').trim();
         setExportProgress({
           current: idx,
           total: valid.length,
-          currentName: ed.name,
+          currentName: chineseTitle,
           percent: Math.round(((idx + 0.15) / valid.length) * 100),
         });
         const overlayUrls = [ed.particleUrl].filter((u): u is string => Boolean(u));
@@ -996,15 +1040,32 @@ export function FactoryStudioTab({
                   },
                 ]
               : [];
+        const audioItem = audios.find((a) => a.id === ed.audioId);
+        const estDuration = audioItem?.duration || duration || 12;
+        const subtitleCuesPngs =
+          ed.subtitleItem && originKernelReady && ed.scriptText?.trim()
+            ? renderSubtitleCuesToPngs({
+                item: ed.subtitleItem,
+                styleObj: ed.subtitleStyle,
+                scriptText: ed.scriptText,
+                durationSec: estDuration,
+                adjust: ed.subtitleStyle || null,
+                posXPercent: ed.subtitlePos.x,
+                posYPercent: ed.subtitlePos.y,
+                scalePercent: ed.subtitlePos.scale,
+              })
+            : [];
         const res = await api.composeEdition({
           projectId,
-          editionName: transparentWebm ? `${ed.name}-透明字幕底` : ed.name,
+          editionName: transparentWebm ? `${chineseTitle}-透明字幕底` : chineseTitle,
+          outputFilename: transparentWebm ? `${chineseTitle}-透明字幕底` : chineseTitle,
           videoUrl: ed.videoUrl,
           audioUrl: ed.audioUrl,
           bgmUrl: ed.bgmUrl,
           scriptText: ed.scriptText,
           subtitleStyle: ed.subtitleStyle,
           subtitlePos: ed.subtitlePos,
+          subtitleCuesPngs,
           overlayUrls,
           borderOverlay: ed.borderUrl ? { url: ed.borderUrl, ...(ed.borderPos ?? { x: 50, y: 50, scale: 100 }) } : undefined,
           animationOverlays: anims,
@@ -1023,33 +1084,51 @@ export function FactoryStudioTab({
               : x
           )
         );
+        const fileOutName = res.filename || `${chineseTitle}${transparentWebm ? '-透明字幕底.webm' : '.mp4'}`;
+        if (exportDir.trim()) {
+          try {
+            const saved = await api.saveToFolder({
+              url: res.outputUrl,
+              folderPath: exportDir.trim(),
+              filename: fileOutName,
+            });
+            savedFolderCount++;
+            lastSavedPath = saved.savedPath;
+          } catch {
+            // Fall back to browser download if folder write fails
+          }
+        }
         if (!firstDownloadUrl) {
           firstDownloadUrl = res.outputUrl;
-          firstDownloadName = `${ed.name}${transparentWebm ? '-透明字幕底.webm' : '.mp4'}`;
+          firstDownloadName = fileOutName;
         }
         okCount++;
         setExportProgress({
           current: okCount,
           total: valid.length,
-          currentName: ed.name,
+          currentName: chineseTitle,
           percent: Math.round((okCount / valid.length) * 100),
         });
       }
       onReloadProject();
+      const totalSec = Math.max(1, Math.round((Date.now() - startMs) / 1000));
       if (exportCancelRef.current) {
-        showToast(`已取消导出（已完成 ${okCount} 版）`);
+        showToast(`已取消导出（已完成 ${okCount} 版，耗时 ${totalSec}s）`);
       } else {
-        if (valid.length === 1 && firstDownloadUrl) {
+        showToast(
+          transparentWebm
+            ? `导出完成：已生成 ${okCount} 版透明 WebM（耗时 ${totalSec}s）`
+            : `导出完成：已生成 ${okCount} 版 MP4（耗时 ${totalSec}s）`
+        );
+        if (savedFolderCount > 0) {
+          setTimeout(() => showToast(`下载完成：已保存到 ${lastSavedPath}`), 1200);
+        } else if (valid.length === 1 && firstDownloadUrl) {
           const a = document.createElement('a');
           a.href = firstDownloadUrl;
           a.download = firstDownloadName;
           a.click();
+          setTimeout(() => showToast(`下载完成：${firstDownloadName}`), 1200);
         }
-        showToast(
-          transparentWebm
-            ? `已导出 ${okCount} 版透明 WebM（可直接在 Canva 中叠加）！`
-            : `导出完成：已生成 ${okCount} 版 MP4！`
-        );
       }
     } catch (err) {
       showToast(err instanceof Error ? err.message : '导出失败');
@@ -1133,7 +1212,7 @@ export function FactoryStudioTab({
               onClick={() => setExportPickerOpen((v) => !v)}
               className="inline-flex items-center gap-1 rounded-lg border border-violet-500/40 bg-violet-600/20 px-2.5 py-1 text-[11px] font-medium text-violet-200 hover:bg-violet-600/30 disabled:opacity-40"
             >
-              <Download className="h-3 w-3" /> 自选导出 ({selectedExportCount}/{editions.length})
+              <Download className="h-3 w-3" /> {t('selective_export')} ({selectedExportCount}/{editions.length})
             </button>
             {exportPickerOpen && (
               <div className="absolute right-0 top-full z-40 mt-1.5 w-60 rounded-2xl border border-zinc-700 bg-zinc-900 p-3 text-xs shadow-2xl space-y-2">
@@ -1181,6 +1260,23 @@ export function FactoryStudioTab({
                     全不选
                   </button>
                 </div>
+                <div className="space-y-1 pt-1 border-t border-zinc-800">
+                  <div className="flex items-center justify-between text-[10px] text-zinc-400">
+                    <span>{t('save_dir_label')}</span>
+                  </div>
+                  <input
+                    value={exportDir}
+                    onChange={(e) => {
+                      const v = e.target.value;
+                      setExportDir(v);
+                      try {
+                        localStorage.setItem('muse_export_dir', v);
+                      } catch {}
+                    }}
+                    placeholder="如 D:\MuseExports"
+                    className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-2 py-1 text-[11px] text-zinc-100"
+                  />
+                </div>
                 <button
                   type="button"
                   disabled={selectedExportCount === 0}
@@ -1199,7 +1295,7 @@ export function FactoryStudioTab({
             className="inline-flex items-center gap-1 rounded-lg border border-sky-500/40 bg-sky-600/20 px-2.5 py-1 text-[11px] font-medium text-sky-200 hover:bg-sky-600/30 disabled:opacity-40"
             title="仅导出透明底字幕与特效 WebM（无背景视频），可直接拖入 Canva 叠加"
           >
-            透明字幕底 WebM
+            {t('transparent_webm')}
           </button>
           <button
             type="button"
@@ -1208,7 +1304,7 @@ export function FactoryStudioTab({
             className="inline-flex items-center gap-1 rounded-lg bg-amber-600 px-3 py-1 text-[11px] font-semibold text-white hover:bg-amber-500 disabled:opacity-50"
           >
             {exporting ? <Loader2 className="h-3 w-3 animate-spin" /> : <Download className="h-3 w-3" />}
-            {exporting ? '合成导出中...' : `全部导出 (${editions.length} 版)`}
+            {exporting ? t('exporting') : `${t('export_all')} (${editions.length})`}
           </button>
         </div>
       </div>
@@ -1311,11 +1407,17 @@ export function FactoryStudioTab({
                     src={activeEd.videoUrl}
                     loop
                     muted={Boolean(activeEd.audioUrl)}
-                    onTimeUpdate={() => setCurrentTime(videoRef.current?.currentTime || 0)}
+                    onTimeUpdate={() => {
+                      if (!activeEd.audioUrl) {
+                        setCurrentTime(videoRef.current?.currentTime || 0);
+                      }
+                    }}
                     onLoadedMetadata={() => {
                       const v = videoRef.current;
                       if (!v) return;
-                      setDuration(v.duration || 0);
+                      const vd = v.duration || 0;
+                      setVideoDuration(vd);
+                      if (!activeEd.audioUrl) setDuration(vd);
                       if (v.videoWidth && v.videoHeight) {
                         updateActiveEd({ videoDims: { width: v.videoWidth, height: v.videoHeight } });
                       }
@@ -1511,7 +1613,7 @@ export function FactoryStudioTab({
                     onWheel={(e) => {
                       e.preventDefault();
                       e.stopPropagation();
-                      const nextScale = Math.max(30, Math.min(240, layer.scale + (e.deltaY < 0 ? 8 : -8)));
+                      const nextScale = Math.max(30, Math.min(350, layer.scale + (e.deltaY < 0 ? 8 : -8)));
                       const nextLayers = (activeEd.animationLayers ?? []).map((l) =>
                         l.id === layer.id ? { ...l, scale: nextScale } : l
                       );
@@ -1520,21 +1622,40 @@ export function FactoryStudioTab({
                     style={{
                       left: `${layer.x + ms.dxPct}%`,
                       top: `${layer.y + ms.dyPct}%`,
+                      width: `${Math.min(82, Math.max(20, 26 * (layer.scale / 100)))}%`,
+                      aspectRatio: '1 / 1',
                       opacity: ms.opacity,
-                      transform: `translate(-50%, -50%) scale(${(layer.scale / 100) * ms.scaleMul})`,
+                      transform: `translate(-50%, -50%) scale(${ms.scaleMul})`,
                     }}
                     title="点击拖动调整位置；按住 Shift+拖动录制自定义飞入路径；滚轮缩放"
-                    className={`group/anim absolute h-28 w-28 cursor-move rounded-xl p-1 ${
+                    className={`group/anim absolute cursor-move rounded-lg p-0.5 ${
                       activeLayerMode === 'element' ? 'z-20' : 'z-10'
                     } ${
                       isActiveLayer ? 'border border-dashed border-sky-300 ring-1 ring-sky-400/60' : 'border border-transparent hover:border-sky-400/50'
                     }`}
                   >
-                    {layer.url.endsWith('.webm') ? (
-                      <video src={layer.url} autoPlay loop muted playsInline className="pointer-events-none h-full w-full object-contain" />
-                    ) : (
-                      <img src={layer.url} alt={layer.name} className="pointer-events-none h-full w-full object-contain" />
-                    )}
+                    {(() => {
+                      const boxW = Math.min(82, Math.max(20, 26 * (layer.scale / 100)));
+                      const mediaZoom = (46 * (layer.scale / 100)) / boxW;
+                      return layer.url.endsWith('.webm') ? (
+                        <video
+                          src={layer.url}
+                          autoPlay
+                          loop
+                          muted
+                          playsInline
+                          style={{ transform: `scale(${mediaZoom.toFixed(3)})` }}
+                          className="pointer-events-none h-full w-full object-contain"
+                        />
+                      ) : (
+                        <img
+                          src={layer.url}
+                          alt={layer.name}
+                          style={{ transform: `scale(${mediaZoom.toFixed(3)})` }}
+                          className="pointer-events-none h-full w-full object-contain"
+                        />
+                      );
+                    })()}
                     {isActiveLayer && (
                       <>
                         <button
@@ -1606,12 +1727,12 @@ export function FactoryStudioTab({
               <div className="flex items-center justify-between gap-1">
                 <div className="pointer-events-auto flex items-center gap-1 rounded-full bg-black/75 p-0.5">
                   {([
-                    { id: 'video', label: '视频' },
-                    { id: 'subtitle', label: '字幕' },
-                    { id: 'element', label: '元素' },
-                    ...(activeEd.borderUrl ? [{ id: 'border', label: '边框' }] : []),
-                    ...(activeEd.particleUrl ? [{ id: 'particle', label: '粒子' }] : []),
-                    ...(watermark.text.trim() ? [{ id: 'watermark', label: '水印' }] : []),
+                    { id: 'video', label: t('hud_video') },
+                    { id: 'subtitle', label: t('hud_subtitle') },
+                    { id: 'element', label: t('hud_element') },
+                    ...(activeEd.borderUrl ? [{ id: 'border', label: t('hud_border') }] : []),
+                    ...(activeEd.particleUrl ? [{ id: 'particle', label: t('hud_particle') }] : []),
+                    ...(watermark.text.trim() ? [{ id: 'watermark', label: t('hud_watermark') }] : []),
                   ] as Array<{ id: typeof activeLayerMode; label: string }>).map((m) => (
                     <button
                       key={m.id}
@@ -1657,7 +1778,7 @@ export function FactoryStudioTab({
                   }}
                   className="pointer-events-auto inline-flex items-center gap-1 rounded-full bg-black/75 px-2 py-0.5 text-[10px] text-zinc-200 hover:bg-black"
                 >
-                  <RotateCcw className="h-2.5 w-2.5" /> {activeLayerMode === 'video' ? '恢复自适应' : '重置'}
+                  <RotateCcw className="h-2.5 w-2.5" /> {activeLayerMode === 'video' ? t('reset_fit') : t('reset')}
                 </button>
               </div>
             </div>
@@ -1672,9 +1793,10 @@ export function FactoryStudioTab({
                 className="pointer-events-none absolute inset-0 z-10"
               >
                 <OriginSubtitleCanvas
+                  key={activeEd.textDocId || activeEd.scriptText?.slice(0, 24) || 'default'}
                   item={activeEd.subtitleItem}
                   styleObj={activeEd.subtitleStyle}
-                  customText={(activeEd.scriptText || '').slice(0, 64)}
+                  customText={activeEd.scriptText || ''}
                   timeSec={currentTime || 1.2}
                   adjust={activeEd.subtitleStyle || null}
                   width={360}
@@ -1684,7 +1806,7 @@ export function FactoryStudioTab({
               </div>
             )}
 
-            {/* Draggable Live 1:1 Subtitle Handle */}
+            {/* Draggable Live 1:1 Subtitle Handle (aligned directly over rendered text) */}
             <div
               onPointerDown={(e) => {
                 e.stopPropagation();
@@ -1702,16 +1824,11 @@ export function FactoryStudioTab({
                 top: `${activeEd.subtitlePos.y}%`,
                 transform: `translate(-50%, -50%) scale(${activeEd.subtitlePos.scale / 100})`,
               }}
-              title="点击拖动调整字幕位置，拖动右下角或滚轮放大缩小"
-              className={`absolute w-[86%] min-h-[64px] cursor-move rounded-lg px-1.5 py-1 text-center ${
-                activeLayerMode === 'subtitle' ? 'z-20 border border-dashed border-amber-400/90' : 'z-10 border border-transparent hover:border-amber-400/40'
+              title="直接点击字幕文字拖动位置，滚轮或右下角放大缩小"
+              className={`absolute w-[86%] min-h-[84px] cursor-move rounded-lg px-1.5 py-1 text-center ${
+                activeLayerMode === 'subtitle' ? 'z-20 border border-dashed border-amber-400/70' : 'z-10 border border-transparent hover:border-amber-400/40'
               }`}
             >
-              {activeLayerMode === 'subtitle' && (
-                <div className="mb-0.5 inline-block rounded bg-amber-600 px-1.5 py-0.2 text-[9px] font-semibold text-white">
-                  字幕 x={activeEd.subtitlePos.x}% · y={activeEd.subtitlePos.y}% · 大小 {activeEd.subtitlePos.scale}%
-                </div>
-              )}
               {(!activeEd.subtitleItem || !originKernelReady) && (
                 <RichSubtitlePreview
                   text={(activeEd.scriptText || '拖动此框可调整字幕位置').slice(0, 42)}
@@ -1747,7 +1864,30 @@ export function FactoryStudioTab({
                 {Math.floor(currentTime)}s / {Math.floor(duration)}s
               </span>
             </div>
-            {activeEd.audioUrl && <audio ref={audioRef} src={activeEd.audioUrl} loop className="hidden" />}
+            {activeEd.audioUrl && (
+              <audio
+                key={activeEd.audioUrl}
+                ref={audioRef}
+                src={activeEd.audioUrl}
+                onLoadedMetadata={() => {
+                  const a = audioRef.current;
+                  if (!a) return;
+                  const ad = a.duration || 0;
+                  setAudioDuration(ad);
+                  if (ad > 0) setDuration(ad);
+                }}
+                onTimeUpdate={() => {
+                  if (audioRef.current) {
+                    setCurrentTime(audioRef.current.currentTime || 0);
+                  }
+                }}
+                onEnded={() => {
+                  videoRef.current?.pause();
+                  setPlaying(false);
+                }}
+                className="hidden"
+              />
+            )}
           </div>
 
           {/* Landscape Video Crop Card (横屏取景) */}
@@ -2412,13 +2552,13 @@ export function FactoryStudioTab({
           {/* Dynamic Category Tabs matching whichever subtitle library is connected */}
           <div className="flex flex-wrap gap-1">
             {[
-              { id: 'text_audio' as ResourceTab, label: '文案音频', sub: `${texts.length} 条`, show: true },
-              { id: 'video' as ResourceTab, label: '视频', sub: `${videos.length} 个`, show: true },
-              { id: 'subtitle' as ResourceTab, label: '动态字幕', sub: cloudConnected ? `${cloudCounts['字幕'] ?? 0} 款` : '未连接', show: true },
-              { id: 'scroll' as ResourceTab, label: '滚动字幕', sub: cloudConnected ? `${cloudCounts['覆层'] ?? 0} 款` : '未连接', show: true },
-              { id: 'animation' as ResourceTab, label: '动画元素', sub: cloudConnected ? `${cloudCounts['动画小元素'] ?? 0} 款` : '未连接', show: true },
-              { id: 'particle' as ResourceTab, label: '粒子特效', sub: cloudConnected ? `${cloudCounts['粒子特效'] ?? 0} 款` : '未连接', show: true },
-              { id: 'border' as ResourceTab, label: '动态边框', sub: cloudConnected ? `${cloudCounts['动态边框'] ?? 0} 款` : '未连接', show: true },
+              { id: 'text_audio' as ResourceTab, label: t('tab_text_audio'), sub: `${texts.length}`, show: true },
+              { id: 'video' as ResourceTab, label: t('tab_video'), sub: `${videos.length}`, show: true },
+              { id: 'subtitle' as ResourceTab, label: t('tab_subtitle'), sub: cloudConnected ? `${cloudCounts['字幕'] ?? 0}` : '-', show: true },
+              { id: 'scroll' as ResourceTab, label: t('tab_scroll'), sub: cloudConnected ? `${cloudCounts['覆层'] ?? 0}` : '-', show: true },
+              { id: 'animation' as ResourceTab, label: t('tab_animation'), sub: cloudConnected ? `${cloudCounts['动画小元素'] ?? 0}` : '-', show: true },
+              { id: 'particle' as ResourceTab, label: t('tab_particle'), sub: cloudConnected ? `${cloudCounts['粒子特效'] ?? 0}` : '-', show: true },
+              { id: 'border' as ResourceTab, label: t('tab_border'), sub: cloudConnected ? `${cloudCounts['动态边框'] ?? 0}` : '-', show: true },
             ]
               .filter((t) => t.show)
               .map((t) => (
@@ -2594,14 +2734,17 @@ export function FactoryStudioTab({
                       onClick={onOpenTextImport}
                       className="rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-1 text-[11px] text-zinc-200 hover:bg-zinc-800"
                     >
-                      + 批量导入表格/文件
+                      {t('batch_import')}
                     </button>
                     <button
                       type="button"
-                      onClick={() => setTextAudioModalOpen(true)}
+                      onClick={() => {
+                        setTextAudioDefaultType('auto');
+                        setTextAudioModalOpen(true);
+                      }}
                       className="rounded-lg bg-amber-600 px-3 py-1 text-[11px] font-semibold text-white hover:bg-amber-500"
                     >
-                      + 新增文案音频
+                      {t('add_text_audio')}
                     </button>
                   </div>
                 </div>
@@ -2611,8 +2754,17 @@ export function FactoryStudioTab({
                   {/* Column 1: 短文案 */}
                   <div className="rounded-2xl border border-zinc-800 bg-zinc-900/50 p-3 space-y-2 max-h-[540px] overflow-y-auto">
                     <div className="flex items-center justify-between border-b border-zinc-800 pb-1.5">
-                      <span className="text-xs font-bold text-sky-300">短文案 ({shortTexts.length})</span>
-                      <span className="text-[10px] text-zinc-500">≤260字/≤65词/≤45秒</span>
+                      <span className="text-xs font-bold text-sky-300">{t('short_scripts')} ({shortTexts.length})</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setTextAudioDefaultType('short');
+                          setTextAudioModalOpen(true);
+                        }}
+                        className="rounded-lg border border-sky-500/40 bg-sky-500/15 px-2 py-0.5 text-[10px] font-semibold text-sky-200 hover:bg-sky-500/25"
+                      >
+                        {t('add_short_script')}
+                      </button>
                     </div>
                     {shortTexts.length === 0 ? (
                       <div className="py-8 text-center text-[11px] text-zinc-500">暂无短文案</div>
@@ -2624,8 +2776,17 @@ export function FactoryStudioTab({
                   {/* Column 2: 长文案 */}
                   <div className="rounded-2xl border border-zinc-800 bg-zinc-900/50 p-3 space-y-2 max-h-[540px] overflow-y-auto">
                     <div className="flex items-center justify-between border-b border-zinc-800 pb-1.5">
-                      <span className="text-xs font-bold text-violet-300">长文案 ({longTexts.length})</span>
-                      <span className="text-[10px] text-zinc-500">&gt;120字/&gt;25词</span>
+                      <span className="text-xs font-bold text-violet-300">{t('long_scripts')} ({longTexts.length})</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setTextAudioDefaultType('long');
+                          setTextAudioModalOpen(true);
+                        }}
+                        className="rounded-lg border border-violet-500/40 bg-violet-500/15 px-2 py-0.5 text-[10px] font-semibold text-violet-200 hover:bg-violet-500/25"
+                      >
+                        {t('add_long_script')}
+                      </button>
                     </div>
                     {longTexts.length === 0 ? (
                       <div className="py-8 text-center text-[11px] text-zinc-500">暂无长文案</div>
@@ -3056,6 +3217,7 @@ export function FactoryStudioTab({
           projectId={projectId}
           editionName={activeEd.name}
           audios={audios}
+          defaultScriptType={textAudioDefaultType}
           onSaved={(created) => {
             updateActiveEd({
               textDocId: created.textId,
@@ -3078,9 +3240,11 @@ export function FactoryStudioTab({
         <div className="fixed bottom-5 right-5 z-50 w-80 rounded-2xl border border-amber-500/40 bg-zinc-900/95 p-4 text-xs text-zinc-100 shadow-2xl backdrop-blur">
           <div className="mb-1.5 flex items-center justify-between">
             <span className="font-semibold text-amber-300">
-              导出中 {exportProgress.current}/{exportProgress.total} 版
+              {t('exporting_title')} {exportProgress.current}/{exportProgress.total}
             </span>
-            <span className="font-mono text-[11px] text-zinc-300">{exportProgress.percent}%</span>
+            <span className="font-mono text-[11px] text-zinc-300">
+              {t('elapsed')} {exportElapsedSec}s · {exportProgress.percent}%
+            </span>
           </div>
           <div className="mb-2 text-[11px] text-zinc-400">
             正在合成：{exportProgress.currentName}（FFmpeg 渲染中，请勿关闭页面）

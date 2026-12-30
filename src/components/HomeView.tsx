@@ -14,11 +14,13 @@ import {
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { api } from '../api';
+import { useT } from '../i18n';
 import { useMuseStore } from '../store/useMuseStore';
 import type { AssetItem, BatchJob, MuseAccount } from '../types';
 
 export function HomeView() {
   const { setActiveTab, setActiveFactoryProjectId } = useMuseStore();
+  const { t } = useT();
   const [summary, setSummary] = useState<{
     recentCanvases: Array<{ id: string; name: string; description: string; updated_at: string }>;
     recentVideoProjects: Array<{ id: string; name: string; description: string; category: string; updated_at: string }>;
@@ -43,16 +45,16 @@ export function HomeView() {
         <div className="flex flex-wrap items-end justify-between gap-4">
           <div>
             <div className="inline-flex items-center gap-2 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-3 py-1 text-[11px] font-medium text-emerald-300">
-              <Sparkles className="h-3.5 w-3.5" /> AI Video Factory · 规模化智能视频生产平台
+              <Sparkles className="h-3.5 w-3.5" /> {t('home_badge')}
             </div>
             <h1 className="mt-3 text-2xl font-bold tracking-tight text-zinc-100 sm:text-3xl">Muse AI Studio</h1>
             <p className="mt-1 text-sm text-zinc-400">
-              集批量文案、智能素材匹配、AI 配音、字幕特效与 FFmpeg 自动合成于一体的桌面视频生产工作台。
+              {t('home_desc')}
             </p>
           </div>
           <div className="flex items-center gap-2 text-xs text-zinc-400">
             <span className="rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-1.5">
-              统一资产库：<strong className="text-zinc-100">{totalAssets}</strong> 项
+              {t('home_assets')}：<strong className="text-zinc-100">{totalAssets}</strong>
             </span>
           </div>
         </div>
@@ -78,7 +80,7 @@ export function HomeView() {
                 onClick={() => setActiveTab('factory')}
                 className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-4 py-2.5 text-xs font-semibold text-white shadow-lg shadow-emerald-600/20 transition hover:bg-emerald-500"
               >
-                进入视频工厂 <ArrowRight className="h-4 w-4" />
+                {t('home_enter_factory')} <ArrowRight className="h-4 w-4" />
               </button>
               <span className="text-xs text-zinc-500">{summary?.recentVideoProjects.length ?? 0} 个生产项目</span>
             </div>

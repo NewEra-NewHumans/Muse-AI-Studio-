@@ -10,6 +10,7 @@ import {
 } from '@xyflow/react';
 import { create } from 'zustand';
 import { api } from '../api';
+import type { AppLang } from '../i18n';
 import type { CanvasProject, MuseNodeData, NodeKind } from '../types';
 
 export type NavTab =
@@ -38,7 +39,7 @@ interface SendToFactoryTarget {
 
 interface MuseState {
   activeTab: NavTab;
-  lang: 'zh' | 'en';
+  lang: AppLang;
   canvases: CanvasProject[];
   activeCanvasId: string | null;
   activeFactoryProjectId: string | null;
@@ -53,7 +54,7 @@ interface MuseState {
   toast: string | null;
 
   setActiveTab: (tab: NavTab) => void;
-  setLang: (lang: 'zh' | 'en') => void;
+  setLang: (lang: AppLang) => void;
   setActiveFactoryProjectId: (id: string | null) => void;
   setAgentDrawerOpen: (open: boolean) => void;
   setSendToFactoryPayload: (payload: SendToFactoryTarget | null) => void;
@@ -138,7 +139,14 @@ function scheduleAutoSave(saveFn: () => Promise<void>) {
 
 export const useMuseStore = create<MuseState>((set, get) => ({
   activeTab: 'home',
-  lang: 'zh',
+  lang: (() => {
+    try {
+      const v = localStorage.getItem('muse_app_lang');
+      if (v === 'zh-CN' || v === 'zh-TW' || v === 'en' || v === 'tl') return v;
+      if (v === 'zh') return 'zh-CN';
+    } catch {}
+    return 'zh-CN';
+  })(),
   canvases: [],
   activeCanvasId: null,
   activeFactoryProjectId: null,
@@ -153,7 +161,12 @@ export const useMuseStore = create<MuseState>((set, get) => ({
   toast: null,
 
   setActiveTab: (activeTab) => set({ activeTab }),
-  setLang: (lang) => set({ lang }),
+  setLang: (lang) => {
+    try {
+      localStorage.setItem('muse_app_lang', lang);
+    } catch {}
+    set({ lang });
+  },
   setActiveFactoryProjectId: (activeFactoryProjectId) => set({ activeFactoryProjectId }),
   setAgentDrawerOpen: (agentDrawerOpen) => set({ agentDrawerOpen }),
   setSendToFactoryPayload: (sendToFactoryPayload) => set({ sendToFactoryPayload }),

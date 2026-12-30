@@ -25,6 +25,7 @@ import {
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { api } from '../api';
+import { useT } from '../i18n';
 import { useMuseStore } from '../store/useMuseStore';
 import { FactoryStudioTab } from './FactoryStudioTab';
 import type {
@@ -41,6 +42,7 @@ type FactorySubTab = 'studio' | 'batch' | 'matching' | 'audio' | 'videos' | 'set
 
 export function VideoFactoryView() {
   const { activeFactoryProjectId, setActiveFactoryProjectId, showToast, openCanvas } = useMuseStore();
+  const { t } = useT();
 
   const [projects, setProjects] = useState<VideoProject[]>([]);
   const [subTab, setSubTab] = useState<FactorySubTab>('studio');
@@ -453,25 +455,25 @@ export function VideoFactoryView() {
       <div className="flex items-center justify-between gap-2 border-b border-zinc-800 bg-zinc-900/40 px-3">
         <div className="flex items-center gap-0.5 overflow-x-auto">
           {[
-            { id: 'studio', label: '制作框工作台', icon: Sparkles },
-            { id: 'batch', label: '批量任务工作台', icon: ListChecks },
-            { id: 'matching', label: `文案与智能匹配 (${texts.length})`, icon: Link2 },
-            { id: 'audio', label: `音频与配音 (${audios.length})`, icon: Mic },
-            { id: 'videos', label: `视频素材 (${videos.length})`, icon: Film },
-            { id: 'settings', label: '输出与模板设置', icon: Sparkles },
-          ].map((t) => {
-            const Icon = t.icon;
-            const active = subTab === t.id;
+            { id: 'studio', label: t('factory_studio'), icon: Sparkles },
+            { id: 'batch', label: t('factory_batch'), icon: ListChecks },
+            { id: 'matching', label: `${t('factory_matching')} (${texts.length})`, icon: Link2 },
+            { id: 'audio', label: `${t('factory_audio')} (${audios.length})`, icon: Mic },
+            { id: 'videos', label: `${t('tab_video')} (${videos.length})`, icon: Film },
+            { id: 'settings', label: t('factory_videos'), icon: Sparkles },
+          ].map((tabItem) => {
+            const Icon = tabItem.icon;
+            const active = subTab === tabItem.id;
             return (
               <button
-                key={t.id}
+                key={tabItem.id}
                 type="button"
-                onClick={() => setSubTab(t.id as FactorySubTab)}
+                onClick={() => setSubTab(tabItem.id as FactorySubTab)}
                 className={`flex shrink-0 items-center gap-1 border-b-2 px-2.5 py-1.5 text-[11px] font-medium transition ${
                   active ? 'border-emerald-500 text-emerald-300' : 'border-transparent text-zinc-400 hover:text-zinc-200'
                 }`}
               >
-                <Icon className="h-3 w-3" /> {t.label}
+                <Icon className="h-3 w-3" /> {tabItem.label}
               </button>
             );
           })}

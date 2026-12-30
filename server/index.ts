@@ -1776,6 +1776,8 @@ app.post('/api/factory/compose-edition', async (req, res) => {
       scriptText = '',
       subtitleStyle = {},
       subtitlePos = { x: 50, y: 68, scale: 100 },
+      subtitleCuesPngs = [],
+      outputFilename,
       overlayUrls = [],
       borderOverlay,
       animationOverlay,
@@ -1799,6 +1801,7 @@ app.post('/api/factory/compose-edition', async (req, res) => {
       filePath: string;
       opacity: number;
       scale: number;
+      scaleRelativeToWidth?: boolean;
       x?: number;
       y?: number;
       motion?: {
@@ -1831,7 +1834,7 @@ app.post('/api/factory/compose-edition', async (req, res) => {
       if (anim && typeof anim.url === 'string' && anim.url.startsWith('/media/')) {
         const ax = Math.max(0.05, Math.min(0.95, Number(anim.x ?? 50) / 100));
         const ay = Math.max(0.05, Math.min(0.95, Number(anim.y ?? 34) / 100));
-        const ascale = Math.max(0.1, Math.min(1.5, 0.42 * (Number(anim.scale ?? 100) / 100)));
+        const ascale = Math.max(0.1, Math.min(2.5, 0.46 * (Number(anim.scale ?? 100) / 100)));
         overlays.push({
           filePath: resolveMediaFile(anim.url),
           opacity: 1,
@@ -1843,45 +1846,92 @@ app.post('/api/factory/compose-edition', async (req, res) => {
       }
     }
 
+    const subtitleOverlayCues: Array<{ filePath: string; durationSec: number }> = [];
+    const subTmpFiles: string[] = [];
+    if (Array.isArray(subtitleCuesPngs) && subtitleCuesPngs.length > 0) {
+      for (let ci = 0; ci < subtitleCuesPngs.length; ci++) {
+        const item = subtitleCuesPngs[ci] as { dataUrl?: string; durationSec?: number };
+        if (typeof item?.dataUrl === 'string' && item.dataUrl.startsWith('data:image/png;base64,')) {
+          const buf = Buffer.from(item.dataUrl.slice('data:image/png;base64,'.length), 'base64');
+          const tmpPng = path.join(MEDIA_DIR, `.tmp-subcue-${Date.now()}-${ci}.png`);
+          fs.writeFileSync(tmpPng, buf);
+          subTmpFiles.push(tmpPng);
+          subtitleOverlayCues.push({
+            filePath: tmpPng,
+            durationSec: Math.max(0.2, Number(item.durationSec || 3)),
+          });
+        }
+      }
+    }
+
     const ext = transparentWebm ? 'webm' : 'mp4';
+    const rawTitle = String(outputFilename || editionName || 'export').replace(/[\\/:*?"<>|\r\n]+/g, '_').trim().slice(0, 80) || 'export';
     const outName = `edition-${Date.now()}-${Math.random().toString(36).slice(2, 5)}.${ext}`;
     const outPath = path.join(MEDIA_DIR, outName);
-    await composeFactoryVideo({
-      videoPath,
-      audioPath,
-      bgmPath,
-      bgmVolume: 0.22,
-      subtitles: cues,
-      subtitleStyle: {
-        ...subtitleStyle,
-        posXPercent: Number(subtitlePos?.x ?? 50),
-        posYPercent: Number(subtitlePos?.y ?? 68),
-        scalePercent: Number(subtitlePos?.scale ?? 100),
-      },
-      overlays,
-      videoAdjust,
-      videoLayout,
-      videoCrop,
-      watermark,
-      transparentWebm: Boolean(transparentWebm),
-      resolution,
-      aspectRatio,
-      outputPath: outPath,
-    });
+    try {
+      await composeFactoryVideo({
+        videoPath,
+        audioPath,
+        bgmPath,
+        bgmVolume: 0.22,
+        subtitles: cues,
+        subtitleStyle: {
+          ...subtitleStyle,
+          posXPercent: Number(subtitlePos?.x ?? 50),
+          posYPercent: Number(subtitlePos?.y ?? 68),
+          scalePercent: Number(subtitlePos?.scale ?? 100),
+        },
+        subtitleOverlayCues: subtitleOverlayCues.length > 0 ? subtitleOverlayCues : undefined,
+        overlays,
+        videoAdjust,
+        videoLayout,
+        videoCrop,
+        watermark,
+        transparentWebm: Boolean(transparentWebm),
+        resolution,
+        aspectRatio,
+        outputPath: outPath,
+      });
+    } finally {
+      for (const f of subTmpFiles) {
+        try {
+          if (fs.existsSync(f)) fs.unlinkSync(f);
+        } catch {
+          // ignore
+        }
+      }
+    }
 
     const reg = await registerAssetFile({
       filePath: outPath,
-      name: `${editionName}.${ext}`,
+      name: `${rawTitle}.${ext}`,
       url: `/media/${outName}`,
       kind: 'video',
       folder: `factory-${projectId}`,
       sourceModule: 'factory',
-      tags: ['制作框导出', editionName, ...(transparentWebm ? ['透明WebM'] : [])],
+      tags: ['制作框导出', rawTitle, ...(transparentWebm ? ['透明WebM'] : [])],
       deduplicate: false,
     });
-    res.json({ ok: true, outputUrl: reg.asset.url, assetId: reg.asset.id, format: ext });
+    res.json({ ok: true, outputUrl: reg.asset.url, assetId: reg.asset.id, format: ext, filename: `${rawTitle}.${ext}` });
   } catch (err) {
     res.status(400).json({ error: err instanceof Error ? err.message : '合成失败' });
+  }
+});
+
+app.post('/api/factory/save-to-folder', async (req, res) => {
+  try {
+    const { url, folderPath, filename } = req.body ?? {};
+    if (!url || !folderPath) return res.status(400).json({ error: '缺少文件路径或保存目录' });
+    const srcPath = resolveMediaFile(String(url));
+    if (!fs.existsSync(srcPath)) return res.status(404).json({ error: '源文件不存在' });
+    const targetDir = path.resolve(String(folderPath).trim());
+    fs.mkdirSync(targetDir, { recursive: true });
+    const safeName = String(filename || path.basename(srcPath)).replace(/[\\/:*?"<>|\r\n]+/g, '_').trim() || `export-${Date.now()}.mp4`;
+    const destPath = path.join(targetDir, safeName);
+    fs.copyFileSync(srcPath, destPath);
+    res.json({ ok: true, savedPath: destPath, filename: safeName });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : '保存到指定目录失败' });
   }
 });
 

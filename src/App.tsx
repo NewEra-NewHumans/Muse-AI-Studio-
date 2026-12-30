@@ -2,12 +2,14 @@ import {
   Activity,
   Factory,
   FolderOpen,
+  Globe,
   HardDrive,
   Home,
   Settings,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { api } from './api';
+import { LANG_OPTIONS, useT, type AppLang, type I18nKey } from './i18n';
 import { HomeView } from './components/HomeView';
 import { SendToFactoryModal } from './components/SendToFactoryModal';
 import {
@@ -19,16 +21,17 @@ import { VideoFactoryView } from './components/VideoFactoryView';
 import { useMuseStore, type NavTab } from './store/useMuseStore';
 import type { HealthInfo } from './types';
 
-const NAV_ITEMS: Array<{ id: NavTab; label: string; enLabel: string; icon: typeof Home }> = [
-  { id: 'home', label: '首页', enLabel: 'Home', icon: Home },
-  { id: 'factory', label: '视频工厂', enLabel: 'Factory', icon: Factory },
-  { id: 'assets', label: '素材资源库', enLabel: 'Assets', icon: FolderOpen },
-  { id: 'tasks', label: '任务中心', enLabel: 'Tasks', icon: Activity },
-  { id: 'settings', label: '设置', enLabel: 'Settings', icon: Settings },
+const NAV_ITEMS: Array<{ id: NavTab; key: I18nKey; icon: typeof Home }> = [
+  { id: 'home', key: 'nav_home', icon: Home },
+  { id: 'factory', key: 'nav_factory', icon: Factory },
+  { id: 'assets', key: 'nav_assets', icon: FolderOpen },
+  { id: 'tasks', key: 'nav_tasks', icon: Activity },
+  { id: 'settings', key: 'nav_settings', icon: Settings },
 ];
 
 export function App() {
-  const { activeTab, setActiveTab, toast, showToast, lang } = useMuseStore();
+  const { activeTab, setActiveTab, toast, showToast, lang, setLang } = useMuseStore();
+  const { t } = useT();
   const [health, setHealth] = useState<HealthInfo | null>(null);
   const [updateInfo, setUpdateInfo] = useState<{
     status: string;
@@ -143,24 +146,43 @@ export function App() {
                   }`}
                 >
                   <Icon className="h-3 w-3" />
-                  <span>{lang === 'zh' ? item.label : item.enLabel}</span>
+                  <span>{t(item.key)}</span>
                 </button>
               );
             })}
           </nav>
         </div>
 
+        {/* Language Switcher (always visible) */}
+        <div className="flex shrink-0 items-center gap-2 text-[11px] text-zinc-400">
+          <label className="inline-flex items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-900 px-2 py-1 text-[11px] text-zinc-200 hover:border-zinc-700">
+            <Globe className="h-3 w-3 text-amber-400 shrink-0" />
+            <select
+              value={lang}
+              onChange={(e) => setLang(e.target.value as AppLang)}
+              aria-label={t('lang_label')}
+              className="bg-transparent text-[11px] text-zinc-100 outline-none cursor-pointer"
+            >
+              {LANG_OPTIONS.map((opt) => (
+                <option key={opt.id} value={opt.id} className="bg-zinc-900 text-zinc-100">
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+
         {/* Top-Right System Status */}
         <div className="hidden xl:flex shrink-0 items-center gap-2.5 text-[11px] text-zinc-400">
           <span className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-1">
             <span className={`h-2 w-2 rounded-full ${health?.ok ? 'bg-emerald-400' : 'bg-rose-400'}`} />
-            {health?.ffmpeg.available ? 'FFmpeg 就绪' : 'FFmpeg 异常'}
+            {health?.ffmpeg.available ? t('ffmpeg_ready') : t('ffmpeg_err')}
           </span>
           <span className="rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-1">
-            接口 {health?.providers.ready ?? 0}/{health?.providers.total ?? 0}
+            {t('providers')} {health?.providers.ready ?? 0}/{health?.providers.total ?? 0}
           </span>
           <span className="rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-1">
-            运行任务 {health?.runningTasks ?? 0}
+            {t('running_tasks')} {health?.runningTasks ?? 0}
           </span>
           <span className="inline-flex items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-1">
             <HardDrive className="h-3 w-3" /> {storageMb} MB

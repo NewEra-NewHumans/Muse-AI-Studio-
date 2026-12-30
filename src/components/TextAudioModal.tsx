@@ -7,18 +7,20 @@ export function TextAudioModal({
   projectId,
   editionName,
   audios,
+  defaultScriptType = 'auto',
   onSaved,
   onClose,
 }: {
   projectId: string;
   editionName: string;
   audios: AudioAssetItem[];
+  defaultScriptType?: 'auto' | 'short' | 'long';
   onSaved: (created: { textId?: string; body: string; audioId?: string; audioName?: string; audioUrl?: string }) => void;
   onClose: () => void;
 }) {
   const [title, setTitle] = useState('');
   const [body, setBody] = useState('');
-  const [typeMode, setTypeMode] = useState<'auto' | 'short' | 'long'>('auto');
+  const [typeMode, setTypeMode] = useState<'auto' | 'short' | 'long'>(defaultScriptType);
   const [splitParagraphs, setSplitParagraphs] = useState(false);
   const [selectedAudioId, setSelectedAudioId] = useState('');
   const [audioFile, setAudioFile] = useState<File | null>(null);

@@ -524,6 +524,7 @@ export interface FactoryEffectOverlay {
   x?: number; // px or 0..1 normalized
   y?: number;
   scale?: number; // 1 = full frame fit
+  scaleRelativeToWidth?: boolean;
   startTime?: number;
   endTime?: number;
   motion?: OverlayMotionConfig;
@@ -578,6 +579,7 @@ export interface FactoryComposeOptions {
   voiceVolume?: number; // 0..2
   subtitles?: SubtitleCue[];
   subtitleStyle?: SubtitleStyleConfig;
+  subtitleOverlayCues?: Array<{ filePath: string; durationSec: number }>;
   overlays?: FactoryEffectOverlay[];
   watermarkText?: string;
   watermark?: WatermarkConfig;
@@ -666,6 +668,23 @@ export async function composeFactoryVideo(opts: FactoryComposeOptions): Promise<
     bgmIdx = inputIdx++;
   }
 
+  let subConcatIdx: number | null = null;
+  let subConcatTmpPath: string | null = null;
+  if (opts.subtitleOverlayCues && opts.subtitleOverlayCues.length > 0) {
+    subConcatTmpPath = path.join(MEDIA_DIR, `.tmp-subconcat-${Date.now()}-${Math.random().toString(36).slice(2, 6)}.txt`);
+    const lines: string[] = [];
+    for (const cue of opts.subtitleOverlayCues) {
+      const safePath = cue.filePath.replace(/\\/g, '/').replace(/'/g, "'\\''");
+      lines.push(`file '${safePath}'`);
+      lines.push(`duration ${Math.max(0.1, cue.durationSec).toFixed(3)}`);
+    }
+    const lastSafe = opts.subtitleOverlayCues[opts.subtitleOverlayCues.length - 1].filePath.replace(/\\/g, '/').replace(/'/g, "'\\''");
+    lines.push(`file '${lastSafe}'`);
+    fs.writeFileSync(subConcatTmpPath, lines.join('\n') + '\n', 'utf8');
+    args.push('-f', 'concat', '-safe', '0', '-i', subConcatTmpPath);
+    subConcatIdx = inputIdx++;
+  }
+
   // Build filter_complex
   const filters: string[] = [];
   const vLabel = `[${baseVideoIdx}:v]`;
@@ -722,7 +741,7 @@ export async function composeFactoryVideo(opts: FactoryComposeOptions): Promise<
   for (let i = 0; i < overlayInputs.length; i++) {
     const { idx, overlay } = overlayInputs[i];
     const ovW = Math.round(w * (overlay.scale ?? 1));
-    const ovH = Math.round(h * (overlay.scale ?? 1));
+    const ovH = Math.round((overlay.scaleRelativeToWidth ? w : h) * (overlay.scale ?? 1));
     const alpha = Math.max(0.05, Math.min(1, overlay.opacity ?? 0.9));
     const ovTag = `[ov${i}]`;
     const nextV = `[vov${i}]`;
@@ -781,9 +800,13 @@ export async function composeFactoryVideo(opts: FactoryComposeOptions): Promise<
     curV = nextV;
   }
 
-  // Subtitle burn-in via ASS file
+  // Subtitle burn-in: 1:1 PNG cue track if provided, otherwise ASS fallback
   let assTmpPath: string | null = null;
-  if (opts.subtitles && opts.subtitles.length > 0) {
+  if (subConcatIdx !== null) {
+    filters.push(`[${subConcatIdx}:v]scale=${w}:${h},format=rgba[subov]`);
+    filters.push(`${curV}[subov]overlay=0:0:shortest=1[vsub]`);
+    curV = '[vsub]';
+  } else if (opts.subtitles && opts.subtitles.length > 0) {
     assTmpPath = path.join(MEDIA_DIR, `.tmp-sub-${Date.now()}-${Math.random().toString(36).slice(2, 6)}.ass`);
     writeAssFile(assTmpPath, opts.subtitles, w, h, opts.subtitleStyle);
     const escapedAss = assTmpPath.replace(/\\/g, '/').replace(/:/g, '\\:');
@@ -883,6 +906,7 @@ export async function composeFactoryVideo(opts: FactoryComposeOptions): Promise<
 
     args.push(
       '-t', String(targetDuration),
+      '-threads', '0',
       '-c:v', 'libx264',
       '-preset', 'ultrafast',
       '-b:v', bitrate,
@@ -894,12 +918,19 @@ export async function composeFactoryVideo(opts: FactoryComposeOptions): Promise<
   }
 
   try {
-    await execFileAsync(FFMPEG_BIN, args, { timeout: 180000, maxBuffer: 20 * 1024 * 1024 });
+    await execFileAsync(FFMPEG_BIN, args, { timeout: 360000, maxBuffer: 20 * 1024 * 1024 });
     return { outputPath: opts.outputPath, duration: targetDuration };
   } finally {
     if (assTmpPath && fs.existsSync(assTmpPath)) {
       try {
         fs.unlinkSync(assTmpPath);
+      } catch {
+        // ignore
+      }
+    }
+    if (subConcatTmpPath && fs.existsSync(subConcatTmpPath)) {
+      try {
+        fs.unlinkSync(subConcatTmpPath);
       } catch {
         // ignore
       }

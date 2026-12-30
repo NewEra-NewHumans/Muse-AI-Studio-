@@ -1,6 +1,7 @@
 import { Copy, Download, Film, RotateCcw, Save, Upload, X } from 'lucide-react';
 import { useEffect, useRef, useState, type ChangeEvent } from 'react';
 import { useMuseStore } from '../store/useMuseStore';
+import { OriginSubtitleCanvas } from './OriginSubtitleCanvas';
 
 export interface CustomSubtitleStyle {
   fontFamily?: string;
@@ -689,6 +690,17 @@ export function SubtitleEditorModal({
                     <div className="text-zinc-400">暂无透明媒体预览</div>
                   )}
                 </div>
+              ) : (kind === 'subtitle' || kind === 'scroll') && Boolean(window.__vnBridge) ? (
+                <OriginSubtitleCanvas
+                  item={item}
+                  styleObj={st.raw || null}
+                  customText={sampleText}
+                  adjust={st as unknown as Record<string, unknown>}
+                  timeSec={1.2 + (tick % 6) * 0.6}
+                  width={290}
+                  height={515}
+                  className="relative z-10 h-full w-full pointer-events-none object-contain"
+                />
               ) : kind === 'scroll' ? (
                 <div
                   className={`relative z-10 flex h-[86%] w-[92%] flex-col justify-center overflow-hidden border-x border-amber-400/50 px-3 py-4 transition-all ${
@@ -966,12 +978,12 @@ export function SubtitleEditorModal({
                             <button
                               key={c}
                               type="button"
-                              onClick={() => setSt({ ...st, color: c })}
+                              onClick={() => setSt({ ...st, color: c, keepOriginalSkin: false })}
                               style={{ backgroundColor: c }}
                               className={`h-5 w-5 rounded-full border-2 ${st.color?.toUpperCase() === c ? 'border-amber-400 scale-110' : 'border-zinc-700'}`}
                             />
                           ))}
-                          <input type="color" value={st.color || '#FFFFFF'} onChange={(e) => setSt({ ...st, color: e.target.value })} className="h-5 w-6 cursor-pointer rounded bg-transparent" />
+                          <input type="color" value={st.color || '#FFFFFF'} onChange={(e) => setSt({ ...st, color: e.target.value, keepOriginalSkin: false })} className="h-5 w-6 cursor-pointer rounded bg-transparent" />
                         </div>
                       </div>
                       <div className="space-y-1">
@@ -984,12 +996,12 @@ export function SubtitleEditorModal({
                             <button
                               key={c}
                               type="button"
-                              onClick={() => setSt({ ...st, highlightColor: c })}
+                              onClick={() => setSt({ ...st, highlightColor: c, keepOriginalSkin: false })}
                               style={{ backgroundColor: c }}
                               className={`h-5 w-5 rounded-full border-2 ${st.highlightColor?.toUpperCase() === c ? 'border-amber-400 scale-110' : 'border-zinc-700'}`}
                             />
                           ))}
-                          <input type="color" value={st.highlightColor || '#FACC15'} onChange={(e) => setSt({ ...st, highlightColor: e.target.value })} className="h-5 w-6 cursor-pointer rounded bg-transparent" />
+                          <input type="color" value={st.highlightColor || '#FACC15'} onChange={(e) => setSt({ ...st, highlightColor: e.target.value, keepOriginalSkin: false })} className="h-5 w-6 cursor-pointer rounded bg-transparent" />
                         </div>
                       </div>
                     </div>
@@ -1063,18 +1075,18 @@ export function SubtitleEditorModal({
                   <div className="space-y-2.5 rounded-2xl border border-zinc-800 bg-zinc-900/60 p-4">
                     <div className="flex flex-wrap items-center justify-between gap-3">
                       <label className="flex items-center gap-2 font-medium text-zinc-200">
-                        <input type="checkbox" checked={Boolean(st.outlineEnabled)} onChange={(e) => setSt({ ...st, outlineEnabled: e.target.checked })} />
+                        <input type="checkbox" checked={Boolean(st.outlineEnabled)} onChange={(e) => setSt({ ...st, outlineEnabled: e.target.checked, keepOriginalSkin: false })} />
                         启用文字描边
                       </label>
                       <div className="flex items-center gap-3">
                         <label className="flex items-center gap-1.5 text-zinc-400">
-                          文字色 <input type="color" value={st.color || '#FFFFFF'} onChange={(e) => setSt({ ...st, color: e.target.value })} className="h-6 w-8 rounded bg-transparent" />
+                          文字色 <input type="color" value={st.color || '#FFFFFF'} onChange={(e) => setSt({ ...st, color: e.target.value, keepOriginalSkin: false })} className="h-6 w-8 rounded bg-transparent" />
                         </label>
                         <label className="flex items-center gap-1.5 text-zinc-400">
-                          高亮色 <input type="color" value={st.highlightColor || '#FACC15'} onChange={(e) => setSt({ ...st, highlightColor: e.target.value })} className="h-6 w-8 rounded bg-transparent" />
+                          高亮色 <input type="color" value={st.highlightColor || '#FACC15'} onChange={(e) => setSt({ ...st, highlightColor: e.target.value, keepOriginalSkin: false })} className="h-6 w-8 rounded bg-transparent" />
                         </label>
                         <label className="flex items-center gap-1.5 text-zinc-400">
-                          描边色 <input type="color" value={st.outlineColor || '#000000'} onChange={(e) => setSt({ ...st, outlineColor: e.target.value })} className="h-6 w-8 rounded bg-transparent" />
+                          描边色 <input type="color" value={st.outlineColor || '#000000'} onChange={(e) => setSt({ ...st, outlineColor: e.target.value, keepOriginalSkin: false })} className="h-6 w-8 rounded bg-transparent" />
                         </label>
                       </div>
                     </div>

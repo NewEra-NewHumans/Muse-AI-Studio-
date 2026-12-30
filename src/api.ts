@@ -278,6 +278,8 @@ export const api = {
     scriptText?: string;
     subtitleStyle?: Record<string, unknown>;
     subtitlePos?: { x: number; y: number; scale: number };
+    subtitleCuesPngs?: Array<{ dataUrl: string; durationSec: number }>;
+    outputFilename?: string;
     overlayUrls?: string[];
     borderOverlay?: { url: string; x?: number; y?: number; scale?: number };
     animationOverlay?: { url: string; x: number; y: number; scale: number };
@@ -290,7 +292,13 @@ export const api = {
     resolution?: string;
     aspectRatio?: string;
   }) =>
-    req<{ ok: boolean; outputUrl: string; assetId: string; format?: string }>('/api/factory/compose-edition', {
+    req<{ ok: boolean; outputUrl: string; assetId: string; format?: string; filename?: string }>('/api/factory/compose-edition', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+  saveToFolder: (payload: { url: string; folderPath: string; filename?: string }) =>
+    req<{ ok: boolean; savedPath: string; filename: string }>('/api/factory/save-to-folder', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
