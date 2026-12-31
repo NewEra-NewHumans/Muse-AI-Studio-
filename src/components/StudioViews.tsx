@@ -371,6 +371,7 @@ declare global {
       checkForUpdates?: () => Promise<{ ok: boolean; version?: string; message?: string }>;
       downloadUpdate?: () => Promise<{ ok: boolean; message?: string }>;
       installUpdate?: () => Promise<void>;
+      openExternal?: (url: string) => Promise<{ ok: boolean; message?: string }>;
       onUpdateStatus?: (cb: (data: { status: string; version?: string; percent?: number; message?: string }) => void) => () => void;
     };
   }

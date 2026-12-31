@@ -293,6 +293,12 @@ export function App() {
                 </div>
               )}
 
+              {updateInfo.status === 'error' && updateInfo.message && (
+                <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200">
+                  {updateInfo.message}
+                </div>
+              )}
+
               <div className="text-[11px] text-zinc-400">
                 若当前版本运行顺畅，也可稍后点击右上角「v{health?.version ?? '1.1.5'}」随时升级。
               </div>
@@ -305,6 +311,22 @@ export function App() {
                 >
                   暂不更新
                 </button>
+                {(updateInfo.downloadUrl || updateInfo.releaseUrl) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = updateInfo.downloadUrl || updateInfo.releaseUrl!;
+                      if (window.museDesktop?.openExternal) {
+                        window.museDesktop.openExternal(target);
+                      } else {
+                        window.open(target, '_blank');
+                      }
+                    }}
+                    className="rounded-xl border border-zinc-700 bg-zinc-800 px-3 py-2 text-xs font-medium text-sky-300 hover:bg-zinc-700"
+                  >
+                    浏览器下载
+                  </button>
+                )}
                 {updateInfo.status === 'downloaded' ? (
                   <button
                     type="button"
@@ -318,18 +340,31 @@ export function App() {
                     type="button"
                     disabled={updateInfo.status === 'downloading'}
                     onClick={async () => {
+                      const fallbackUrl = updateInfo.downloadUrl || updateInfo.releaseUrl;
                       if (window.museDesktop?.downloadUpdate) {
+                        setUpdateInfo((prev) => (prev ? { ...prev, status: 'downloading', percent: prev.percent ?? 0, message: undefined } : prev));
                         const r = await window.museDesktop.downloadUpdate();
-                        if (!r.ok && (updateInfo.downloadUrl || updateInfo.releaseUrl)) {
-                          window.open(updateInfo.downloadUrl || updateInfo.releaseUrl, '_blank');
+                        if (!r.ok) {
+                          const errMsg = r.message || '自动下载失败，已为您打开浏览器下载';
+                          setUpdateInfo((prev) => (prev ? { ...prev, status: 'error', message: errMsg } : prev));
+                          showToast(errMsg);
+                          if (fallbackUrl) {
+                            if (window.museDesktop.openExternal) {
+                              await window.museDesktop.openExternal(fallbackUrl);
+                            } else {
+                              window.open(fallbackUrl, '_blank');
+                            }
+                          }
                         }
-                      } else if (updateInfo.downloadUrl || updateInfo.releaseUrl) {
-                        window.open(updateInfo.downloadUrl || updateInfo.releaseUrl, '_blank');
+                      } else if (fallbackUrl) {
+                        window.open(fallbackUrl, '_blank');
+                      } else {
+                        showToast('未获取到更新下载地址');
                       }
                     }}
                     className="rounded-xl bg-sky-600 px-4 py-2 text-xs font-semibold text-white hover:bg-sky-500 disabled:opacity-50"
                   >
-                    {updateInfo.status === 'downloading' ? '下载中...' : '立即更新'}
+                    {updateInfo.status === 'downloading' ? `下载中 ${updateInfo.percent ?? 0}%...` : '立即更新'}
                   </button>
                 )}
               </div>

@@ -6,6 +6,7 @@ contextBridge.exposeInMainWorld('museDesktop', {
   checkForUpdates: () => ipcRenderer.invoke('muse:check-update'),
   downloadUpdate: () => ipcRenderer.invoke('muse:download-update'),
   installUpdate: () => ipcRenderer.invoke('muse:install-update'),
+  openExternal: (url) => ipcRenderer.invoke('muse:open-external', url),
   onUpdateStatus: (callback) => {
     const handler = (_event, data) => callback(data);
     ipcRenderer.on('muse:update-status', handler);

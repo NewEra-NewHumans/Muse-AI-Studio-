@@ -1,4 +1,4 @@
-const { app, BrowserWindow, clipboard, ipcMain, session } = require('electron');
+const { app, BrowserWindow, clipboard, ipcMain, session, shell } = require('electron');
 const { autoUpdater } = require('electron-updater');
 const { spawn } = require('node:child_process');
 const fs = require('node:fs');
@@ -130,7 +130,16 @@ function createWindow() {
     },
   });
 
-  mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    if (
+      typeof url === 'string' &&
+      (url.startsWith('https://github.com/NewEra-NewHumans/Muse-AI-Studio-') ||
+        url.startsWith('https://release-assets.githubusercontent.com/'))
+    ) {
+      shell.openExternal(url).catch(() => {});
+    }
+    return { action: 'deny' };
+  });
   mainWindow.webContents.on('will-navigate', (event, targetUrl) => {
     if (!targetUrl.startsWith('http://127.0.0.1:') && !targetUrl.startsWith('data:text/html')) {
       event.preventDefault();
@@ -562,22 +571,34 @@ app.whenReady().then(async () => {
       mainWindow.webContents.send('muse:update-status', payload);
     }
   };
+  let updateAvailableResolved = false;
   autoUpdater.autoDownload = false;
   autoUpdater.autoInstallOnAppQuit = true;
   autoUpdater.on('checking-for-update', () => sendUpdateStatus({ status: 'checking' }));
-  autoUpdater.on('update-available', (info) =>
+  autoUpdater.on('update-available', (info) => {
+    updateAvailableResolved = true;
     sendUpdateStatus({
       status: 'available',
       version: info?.version,
       notes: typeof info?.releaseNotes === 'string' ? info.releaseNotes : undefined,
       sizeMb: info?.files?.[0]?.size ? (info.files[0].size / (1024 * 1024)).toFixed(1) : undefined,
-    })
-  );
-  autoUpdater.on('update-not-available', () => sendUpdateStatus({ status: 'not-available' }));
+    });
+  });
+  autoUpdater.on('update-not-available', () => {
+    updateAvailableResolved = false;
+    sendUpdateStatus({ status: 'not-available' });
+  });
   autoUpdater.on('download-progress', (p) => sendUpdateStatus({ status: 'downloading', percent: Math.round(p?.percent || 0) }));
   autoUpdater.on('update-downloaded', (info) => sendUpdateStatus({ status: 'downloaded', version: info?.version }));
   autoUpdater.on('error', (err) => sendUpdateStatus({ status: 'error', message: err?.message || '检查更新失败' }));
 
+  ipcMain.handle('muse:open-external', async (_event, targetUrl) => {
+    if (typeof targetUrl === 'string' && (targetUrl.startsWith('https://') || targetUrl.startsWith('http://'))) {
+      await shell.openExternal(targetUrl);
+      return { ok: true };
+    }
+    return { ok: false, message: '无效链接' };
+  });
   ipcMain.handle('muse:check-update', async () => {
     if (!app.isPackaged) {
       return { ok: false, message: '当前为开发源码运行模式，打包安装版会自动检测 GitHub Releases 更新' };
@@ -594,10 +615,19 @@ app.whenReady().then(async () => {
       return { ok: false, message: '当前为开发源码运行模式' };
     }
     try {
+      sendUpdateStatus({ status: 'downloading', percent: 0 });
+      if (!updateAvailableResolved) {
+        const checkRes = await autoUpdater.checkForUpdates();
+        if (!checkRes?.updateInfo?.version) {
+          return { ok: false, message: '未检测到可自动安装的安装包更新（便携版请通过浏览器下载新版）' };
+        }
+      }
       await autoUpdater.downloadUpdate();
       return { ok: true };
     } catch (err) {
-      return { ok: false, message: err instanceof Error ? err.message : '下载更新失败' };
+      const msg = err instanceof Error ? err.message : '下载更新失败';
+      sendUpdateStatus({ status: 'error', message: msg });
+      return { ok: false, message: msg };
     }
   });
   ipcMain.handle('muse:install-update', () => {
