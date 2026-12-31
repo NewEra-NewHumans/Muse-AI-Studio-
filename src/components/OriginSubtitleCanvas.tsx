@@ -85,6 +85,17 @@ export function normalizeAdjustForKernel(
     if (adjust.offsetYPercent !== undefined) out.dy = Number(adjust.offsetYPercent);
     if (adjust.bold !== undefined) out.bold = Boolean(adjust.bold);
     if (adjust.italic !== undefined) out.italic = Boolean(adjust.italic);
+    if (adjust.wrapWidthPercent !== undefined) out.wrap_w = Number(adjust.wrapWidthPercent);
+    if (adjust.textAlign) out.align = String(adjust.textAlign);
+    if (adjust.maxWordsPerLine !== undefined && Number(adjust.maxWordsPerLine) > 0) {
+      out.max_words = Number(adjust.maxWordsPerLine);
+    }
+    if (adjust.maxWordsPerScreen !== undefined && Number(adjust.maxWordsPerScreen) > 0) {
+      out.max_words_per_segment = Number(adjust.maxWordsPerScreen);
+    }
+    if (adjust.balancedTwoLine !== undefined) {
+      out.balanced_two_line_wrap = Boolean(adjust.balancedTwoLine);
+    }
     if (!keepSkin) {
       if (adjust.color) out.tc = String(adjust.color);
       if (adjust.highlightColor) out.hc = String(adjust.highlightColor);
@@ -168,34 +179,61 @@ export function renderSubtitleFrameOnCanvas(
           ctx.fillRect(0, 0, w, h);
         }
         const rawText = cleanCustom || String(effectiveStyle.sample_text || 'Panginoon,\nsalamat');
-        const lines = rawText.includes('\n')
-          ? rawText.split(/\r?\n/).filter(Boolean).slice(0, 3)
-          : (() => {
-              const words = rawText.split(/\s+/).filter(Boolean);
-              if (words.length <= 2) return words.length === 2 ? [words[0], words[1]] : [rawText];
-              const mid = Math.ceil(words.length / 2);
-              return [words.slice(0, mid).join(' '), words.slice(mid).join(' ')];
-            })();
         const fam = String(adjust?.fontFamily || (effectiveStyle.typography as Record<string, unknown>)?.font_family || 'Liberation Serif');
-        const fontSize = Math.round((w / 220) * (Number(adjust?.fontSize || 24) * 1.05));
-        const lineHeight = fontSize * 1.24;
+        const scaleMul = Math.max(0.4, Math.min(2.2, Number(adjust?.scalePercent ?? 100) / 100));
+        const fontSize = Math.round((w / 220) * 20 * scaleMul);
+        const lhMul = Math.max(0.7, Math.min(2.0, Number(adjust?.lineHeightPercent ?? 100) / 100));
+        const lineHeight = fontSize * 1.24 * lhMul;
+        const maxWrapW = w * (Math.max(40, Math.min(94, Number(adjust?.wrapWidthPercent ?? 84))) / 100);
+        const isBold = adjust?.bold !== false;
+        const isItalic = Boolean(adjust?.italic);
+
+        ctx.save();
+        ctx.font = `${isItalic ? 'italic ' : ''}${isBold ? '700' : '500'} ${fontSize}px "${fam}", Georgia, serif`;
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'alphabetic';
+
+        const wrapLine = (textStr: string): string[] => {
+          const words = textStr.trim().split(/\s+/).filter(Boolean);
+          if (words.length === 0) return [];
+          const out: string[] = [];
+          let cur = '';
+          for (const word of words) {
+            const next = cur ? `${cur} ${word}` : word;
+            if (ctx.measureText(next).width <= maxWrapW || !cur) {
+              cur = next;
+            } else {
+              out.push(cur);
+              cur = word;
+            }
+          }
+          if (cur) out.push(cur);
+          return out;
+        };
+
+        const lines = rawText.includes('\n')
+          ? rawText.split(/\r?\n/).flatMap(wrapLine).slice(0, 3)
+          : wrapLine(rawText).slice(0, 3);
+        if (lines.length === 0) lines.push('Panginoon,', 'salamat');
+
+        const offX = ((Number(adjust?.offsetXPercent ?? 0)) / 100) * w;
+        const offY = ((Number(adjust?.offsetYPercent ?? 0)) / 100) * h;
+        const anchorY = isStaticThumb ? h * 0.48 : h * 0.65;
         const totalH = lines.length * lineHeight;
-        const startY = h * 0.48 - totalH / 2 + fontSize * 0.8;
+        const startY = anchorY + offY - totalH / 2 + fontSize * 0.8;
         const totalChars = lines.reduce((acc, s) => acc + s.length, 0) || 1;
         const revealProg = isStaticThumb ? 0.86 : Math.min(1, (t % 3.0) / 2.2);
         const visibleChars = Math.max(1, Math.ceil(totalChars * revealProg));
-
-        ctx.save();
-        ctx.font = `700 ${fontSize}px "${fam}", Georgia, serif`;
-        ctx.textAlign = 'left';
-        ctx.textBaseline = 'alphabetic';
+        const strokeOn = adjust?.outlineEnabled !== false;
+        const strokeCol = String(adjust?.outlineColor || '#FFFFFF');
+        const strokeW = Math.max(1.5, (Number(adjust?.outlineWidth ?? 5) / 5) * Math.max(2.2, fontSize * 0.14));
 
         let charCursor = 0;
         lines.forEach((line, lineIdx) => {
           const fullW = ctx.measureText(line).width;
-          let x = (w - fullW) / 2;
+          let x = (w - fullW) / 2 + offX;
           const y = startY + lineIdx * lineHeight;
-          const fillCol = lineIdx === 0 ? '#991B1B' : String(adjust?.color || '#111111');
+          const fillCol = lineIdx === 0 && !cleanCustom ? '#991B1B' : String(adjust?.color || (lineIdx === 0 ? '#991B1B' : '#111111'));
 
           for (let ci = 0; ci < line.length; ci++) {
             const ch = line[ci];
@@ -214,12 +252,14 @@ export function renderSubtitleFrameOnCanvas(
                 ctx.fill();
               }
               ctx.save();
-              ctx.shadowColor = '#FFFFFF';
-              ctx.shadowBlur = Math.max(10, fontSize * 0.65);
-              ctx.strokeStyle = '#FFFFFF';
-              ctx.lineWidth = Math.max(2.5, fontSize * 0.14);
-              ctx.lineJoin = 'round';
-              ctx.strokeText(ch, x, y);
+              ctx.shadowColor = strokeCol;
+              ctx.shadowBlur = Math.max(8, fontSize * 0.55);
+              if (strokeOn) {
+                ctx.strokeStyle = strokeCol;
+                ctx.lineWidth = strokeW;
+                ctx.lineJoin = 'round';
+                ctx.strokeText(ch, x, y);
+              }
               ctx.fillStyle = isLead && globalIdx === visibleChars ? '#52525B' : fillCol;
               ctx.fillText(ch, x, y);
               ctx.restore();
@@ -242,7 +282,8 @@ export function renderSubtitleFrameOnCanvas(
     const mergedAdj = normalizeAdjustForKernel(adjust, cleanCustom);
 
     if (isAdvent && window.Advent?.draw) {
-      window.Advent.draw(canvas, effectiveStyle, t, 'vi', mergedAdj);
+      const adventT = 0.8 + (Math.max(0, t) % 6.5);
+      window.Advent.draw(canvas, effectiveStyle, adventT, 'vi', mergedAdj);
       return true;
     }
     if (isOverlay && bridge.drawVkOverlayPreviewFrame) {
@@ -263,6 +304,68 @@ export function renderSubtitleFrameOnCanvas(
 }
 
 /**
+ * Splits scriptText into timed cues distributed proportionally across durationSec,
+ * respecting wrap/line-break preferences so preview & export stay 1:1 synced to audio.
+ */
+export function splitScriptToTimedCues(
+  scriptText: string,
+  durationSec: number,
+  style?: Record<string, unknown> | null
+): Array<{ startSec: number; endSec: number; text: string }> {
+  const clean = (scriptText || '').trim();
+  if (!clean) return [];
+
+  const autoWrap = style?.autoWrapLong !== false;
+  const maxPerScreen = Number(style?.maxWordsPerScreen || 0) > 0 ? Number(style?.maxWordsPerScreen) : 7;
+  const maxPerLine = Number(style?.maxWordsPerLine || 0);
+  const balancedTwo = Boolean(style?.balancedTwoLine);
+
+  const rawLines = clean
+    .split(/\r?\n+/)
+    .flatMap((line) => {
+      const trimmed = line.trim();
+      if (!trimmed) return [];
+      const words = trimmed.split(/\s+/).filter(Boolean);
+      if (!autoWrap || words.length <= maxPerScreen) {
+        if (balancedTwo && words.length >= 4) {
+          const mid = Math.ceil(words.length / 2);
+          return [`${words.slice(0, mid).join(' ')}\n${words.slice(mid).join(' ')}`];
+        }
+        return [trimmed];
+      }
+      const out: string[] = [];
+      for (let i = 0; i < words.length; i += maxPerScreen) {
+        const chunk = words.slice(i, i + maxPerScreen);
+        if (balancedTwo && chunk.length >= 4) {
+          const mid = Math.ceil(chunk.length / 2);
+          out.push(`${chunk.slice(0, mid).join(' ')}\n${chunk.slice(mid).join(' ')}`);
+        } else if (maxPerLine > 0 && chunk.length > maxPerLine) {
+          const subLines: string[] = [];
+          for (let j = 0; j < chunk.length; j += maxPerLine) {
+            subLines.push(chunk.slice(j, j + maxPerLine).join(' '));
+          }
+          out.push(subLines.join('\n'));
+        } else {
+          out.push(chunk.join(' '));
+        }
+      }
+      return out;
+    })
+    .filter(Boolean);
+
+  if (rawLines.length === 0) return [];
+  const totalDur = Math.max(2, durationSec || 6);
+  const totalChars = rawLines.reduce((acc, s) => acc + Math.max(4, s.length), 0);
+  let cursor = 0;
+  return rawLines.map((chunkText) => {
+    const chunkDur = Math.max(0.6, (Math.max(4, chunkText.length) / totalChars) * totalDur);
+    const startSec = cursor;
+    cursor += chunkDur;
+    return { startSec, endSec: cursor, text: chunkText };
+  });
+}
+
+/**
  * Splits scriptText into timed cues and renders each cue to a 1:1 transparent PNG
  * matching the preview canvas position & scale, for exact FFmpeg video export.
  */
@@ -275,8 +378,8 @@ export function renderSubtitleCuesToPngs({
   posXPercent = 50,
   posYPercent = 68,
   scalePercent = 100,
-  width = 540,
-  height = 960,
+  width = 720,
+  height = 1280,
 }: {
   item?: Record<string, unknown> | null;
   styleObj?: Record<string, unknown> | null;
@@ -289,26 +392,9 @@ export function renderSubtitleCuesToPngs({
   width?: number;
   height?: number;
 }): Array<{ dataUrl: string; durationSec: number }> {
-  const clean = (scriptText || '').trim();
-  if (!clean || !window.__vnBridge) return [];
-
-  // Split into sentence/clause chunks (~10 words or 55 chars each)
-  const rawLines = clean
-    .split(/\r?\n+/)
-    .flatMap((line) => {
-      const words = line.trim().split(/\s+/).filter(Boolean);
-      if (words.length <= 8) return [line.trim()];
-      const out: string[] = [];
-      for (let i = 0; i < words.length; i += 7) {
-        out.push(words.slice(i, i + 7).join(' '));
-      }
-      return out;
-    })
-    .filter(Boolean);
-
-  if (rawLines.length === 0) return [];
-  const totalDur = Math.max(2, durationSec || 6);
-  const totalChars = rawLines.reduce((acc, s) => acc + Math.max(4, s.length), 0);
+  if (!window.__vnBridge) return [];
+  const cues = splitScriptToTimedCues(scriptText, durationSec, adjust);
+  if (cues.length === 0) return [];
 
   const srcCanvas = document.createElement('canvas');
   srcCanvas.width = width;
@@ -327,12 +413,12 @@ export function renderSubtitleCuesToPngs({
   const originY = height * 0.68;
 
   const results: Array<{ dataUrl: string; durationSec: number }> = [];
-  for (const chunkText of rawLines) {
-    const chunkDur = Math.max(0.8, (Math.max(4, chunkText.length) / totalChars) * totalDur);
+  for (const cue of cues) {
+    const chunkDur = Math.max(0.6, cue.endSec - cue.startSec);
     const ok = renderSubtitleFrameOnCanvas(srcCanvas, {
       item,
       styleObj,
-      customText: chunkText,
+      customText: cue.text,
       timeSec: 1.6,
       isStaticThumb: false,
       adjust,

@@ -580,6 +580,7 @@ export interface FactoryComposeOptions {
   subtitles?: SubtitleCue[];
   subtitleStyle?: SubtitleStyleConfig;
   subtitleOverlayCues?: Array<{ filePath: string; durationSec: number }>;
+  overlayAboveSubtitle?: boolean;
   overlays?: FactoryEffectOverlay[];
   watermarkText?: string;
   watermark?: WatermarkConfig;
@@ -599,6 +600,10 @@ export interface FactoryComposeOptions {
 export async function composeFactoryVideo(opts: FactoryComposeOptions): Promise<{ outputPath: string; duration: number }> {
   const aspect = opts.aspectRatio || '9:16';
   const res = opts.resolution || '1080p';
+  const audioProbe = opts.audioPath ? await probeMedia(opts.audioPath) : null;
+  const videoProbe = opts.videoPath ? await probeMedia(opts.videoPath) : null;
+
+  const toEven = (n: number) => Math.max(2, Math.round(n / 2) * 2);
   let w = 1080;
   let h = 1920;
   if (res === 'custom' && opts.customWidth && opts.customHeight) {
@@ -609,15 +614,28 @@ export async function composeFactoryVideo(opts: FactoryComposeOptions): Promise<
     else if (aspect === '1:1') { w = 720; h = 720; }
     else { w = 1280; h = 720; }
   } else {
-    if (aspect === '9:16') { w = 1080; h = 1920; }
-    else if (aspect === '1:1') { w = 1080; h = 1080; }
-    else { w = 1920; h = 1080; }
+    if (aspect === '9:16') {
+      const srcW = videoProbe?.width || 1080;
+      const srcH = videoProbe?.height || 1920;
+      if (srcH >= srcW) {
+        w = Math.min(2160, Math.max(1080, toEven(srcW)));
+        h = toEven(Math.round((w * 16) / 9));
+      } else {
+        h = Math.min(3840, Math.max(1920, toEven(srcH)));
+        w = toEven(Math.round((h * 9) / 16));
+      }
+    } else if (aspect === '1:1') {
+      const base = Math.min(2160, Math.max(1080, toEven(Math.min(videoProbe?.width || 1080, videoProbe?.height || 1080))));
+      w = base;
+      h = base;
+    } else {
+      w = Math.min(3840, Math.max(1920, toEven(videoProbe?.width || 1920)));
+      h = toEven(Math.round((w * 9) / 16));
+    }
   }
   const fps = opts.fps || 30;
-  const bitrate = opts.bitrate || '4000k';
+  const bitrate = opts.bitrate || (w >= 1920 ? '8000k' : '4000k');
 
-  const audioProbe = opts.audioPath ? await probeMedia(opts.audioPath) : null;
-  const videoProbe = opts.videoPath ? await probeMedia(opts.videoPath) : null;
   const targetDuration = Math.max(
     2,
     audioProbe?.duration && audioProbe.duration > 0 ? audioProbe.duration : videoProbe?.duration || 6
@@ -720,9 +738,9 @@ export async function composeFactoryVideo(opts: FactoryComposeOptions): Promise<
             const xp = Math.max(0, Math.min(100, vc.xPct ?? 50)) / 100;
             const cw = `min(iw\\,ih*${(w / h / z).toFixed(4)})`;
             const ch = `ih/${z.toFixed(4)}`;
-            return `crop=${cw}:${ch}:(iw-${cw})*${xp.toFixed(4)}:(ih-${ch})/2,scale=${w}:${h},setsar=1,fps=${fps}`;
+            return `crop=${cw}:${ch}:(iw-${cw})*${xp.toFixed(4)}:(ih-${ch})/2,scale=${w}:${h}:flags=lanczos,setsar=1,fps=${fps}`;
           })()
-        : `scale=${w}:${h}:force_original_aspect_ratio=increase,crop=${w}:${h},setsar=1,fps=${fps}`;
+        : `scale=${w}:${h}:force_original_aspect_ratio=increase:flags=lanczos,crop=${w}:${h},setsar=1,fps=${fps}`;
 
     if (vl && (vl.wPct !== 100 || vl.hPct !== 100 || vl.x !== 50 || vl.y !== 50)) {
       const vw = Math.max(64, Math.round(w * ((vl.wPct ?? 100) / 100)));
@@ -730,7 +748,7 @@ export async function composeFactoryVideo(opts: FactoryComposeOptions): Promise<
       const vx = Math.round(((vl.x ?? 50) / 100) * w - vw / 2);
       const vy = Math.round(((vl.y ?? 50) / 100) * h - vh / 2);
       filters.push(`color=c=black:s=${w}x${h}:r=${fps}[vbg]`);
-      filters.push(`${vLabel}${cropFilter}${adjChain},scale=${vw}:${vh},format=rgba[vscaled]`);
+      filters.push(`${vLabel}${cropFilter}${adjChain},scale=${vw}:${vh}:flags=lanczos,format=rgba[vscaled]`);
       filters.push(`[vbg][vscaled]overlay=x=${vx}:y=${vy}:shortest=1,format=rgba[vbase]`);
     } else {
       filters.push(`${vLabel}${cropFilter}${adjChain},format=rgba[vbase]`);
@@ -738,81 +756,91 @@ export async function composeFactoryVideo(opts: FactoryComposeOptions): Promise<
   }
   let curV = '[vbase]';
 
-  for (let i = 0; i < overlayInputs.length; i++) {
-    const { idx, overlay } = overlayInputs[i];
-    const ovW = Math.round(w * (overlay.scale ?? 1));
-    const ovH = Math.round((overlay.scaleRelativeToWidth ? w : h) * (overlay.scale ?? 1));
-    const alpha = Math.max(0.05, Math.min(1, overlay.opacity ?? 0.9));
-    const ovTag = `[ov${i}]`;
-    const nextV = `[vov${i}]`;
-    filters.push(`[${idx}:v]scale=${ovW}:${ovH}:force_original_aspect_ratio=decrease,format=rgba,colorchannelmixer=aa=${alpha}${ovTag}`);
-    const baseX =
-      overlay.x !== undefined
-        ? overlay.x > 0 && overlay.x < 1
-          ? `W*${overlay.x.toFixed(4)}-w/2`
-          : String(overlay.x)
-        : '(W-w)/2';
-    const baseY =
-      overlay.y !== undefined
-        ? overlay.y > 0 && overlay.y < 1
-          ? `H*${overlay.y.toFixed(4)}-h/2`
-          : String(overlay.y)
-        : '(H-h)/2';
-
-    let xExpr = baseX;
-    let yExpr = baseY;
-    let enableClause =
-      overlay.startTime !== undefined && overlay.endTime !== undefined
-        ? `:enable='between(t,${overlay.startTime},${overlay.endTime})'`
-        : '';
-
-    const m = overlay.motion;
-    if (m && m.kind !== 'none') {
-      const dur = Math.max(0.2, Math.min(5, m.durationSec ?? 0.8));
-      const delay = Math.max(0, Math.min(30, m.delaySec ?? 0));
-      const pExpr = `min(1,max(0,(t-${delay.toFixed(2)})/${dur.toFixed(2)}))`;
-      const easeOut = `(1-pow(1-${pExpr},3))`;
-      if (delay > 0 && !enableClause) {
-        enableClause = `:enable='gte(t,${delay.toFixed(2)})'`;
-      }
-      if (m.kind === 'from-left') {
-        xExpr = `(${baseX})+(-W)*(1-${easeOut})`;
-      } else if (m.kind === 'from-right') {
-        xExpr = `(${baseX})+(W)*(1-${easeOut})`;
-      } else if (m.kind === 'from-top') {
-        yExpr = `(${baseY})+(-H)*(1-${easeOut})`;
-      } else if (m.kind === 'from-bottom' || m.kind === 'drop-bounce') {
-        const dir = m.kind === 'drop-bounce' ? '-H' : 'H';
-        yExpr = `(${baseY})+(${dir})*(1-${easeOut})`;
-      } else if (m.kind === 'path' && m.points && m.points.length >= 2) {
-        const startPt = m.points[0];
-        const midPt = m.points[Math.floor(m.points.length / 2)];
-        const dx0 = ((startPt.dx || 0) / 100) * w;
-        const dy0 = ((startPt.dy || 0) / 100) * h;
-        const dxM = ((midPt.dx || 0) / 100) * w;
-        const dyM = ((midPt.dy || 0) / 100) * h;
-        xExpr = `(${baseX})+if(lt(${pExpr},0.5),(${dx0.toFixed(1)})*(1-${pExpr}*2)+(${dxM.toFixed(1)})*(${pExpr}*2),(${dxM.toFixed(1)})*(1-(${pExpr}-0.5)*2))`;
-        yExpr = `(${baseY})+if(lt(${pExpr},0.5),(${dy0.toFixed(1)})*(1-${pExpr}*2)+(${dyM.toFixed(1)})*(${pExpr}*2),(${dyM.toFixed(1)})*(1-(${pExpr}-0.5)*2))`;
-      }
-    }
-
-    filters.push(`${curV}${ovTag}overlay=x='${xExpr}':y='${yExpr}':shortest=1${enableClause}${nextV}`);
-    curV = nextV;
-  }
-
-  // Subtitle burn-in: 1:1 PNG cue track if provided, otherwise ASS fallback
   let assTmpPath: string | null = null;
-  if (subConcatIdx !== null) {
-    filters.push(`[${subConcatIdx}:v]scale=${w}:${h},format=rgba[subov]`);
-    filters.push(`${curV}[subov]overlay=0:0:shortest=1[vsub]`);
-    curV = '[vsub]';
-  } else if (opts.subtitles && opts.subtitles.length > 0) {
-    assTmpPath = path.join(MEDIA_DIR, `.tmp-sub-${Date.now()}-${Math.random().toString(36).slice(2, 6)}.ass`);
-    writeAssFile(assTmpPath, opts.subtitles, w, h, opts.subtitleStyle);
-    const escapedAss = assTmpPath.replace(/\\/g, '/').replace(/:/g, '\\:');
-    const nextV = '[vsub]';
-    filters.push(`${curV}ass='${escapedAss}'${nextV}`);
-    curV = nextV;
+  const applyOverlays = () => {
+    for (let i = 0; i < overlayInputs.length; i++) {
+      const { idx, overlay } = overlayInputs[i];
+      const ovW = Math.round(w * (overlay.scale ?? 1));
+      const ovH = Math.round((overlay.scaleRelativeToWidth ? w : h) * (overlay.scale ?? 1));
+      const alpha = Math.max(0.05, Math.min(1, overlay.opacity ?? 0.9));
+      const ovTag = `[ov${i}]`;
+      const nextV = `[vov${i}]`;
+      filters.push(`[${idx}:v]scale=${ovW}:${ovH}:force_original_aspect_ratio=decrease:flags=lanczos,format=rgba,colorchannelmixer=aa=${alpha}${ovTag}`);
+      const baseX =
+        overlay.x !== undefined
+          ? overlay.x > 0 && overlay.x < 1
+            ? `W*${overlay.x.toFixed(4)}-w/2`
+            : String(overlay.x)
+          : '(W-w)/2';
+      const baseY =
+        overlay.y !== undefined
+          ? overlay.y > 0 && overlay.y < 1
+            ? `H*${overlay.y.toFixed(4)}-h/2`
+            : String(overlay.y)
+          : '(H-h)/2';
+
+      let xExpr = baseX;
+      let yExpr = baseY;
+      let enableClause =
+        overlay.startTime !== undefined && overlay.endTime !== undefined
+          ? `:enable='between(t,${overlay.startTime},${overlay.endTime})'`
+          : '';
+
+      const m = overlay.motion;
+      if (m && m.kind !== 'none') {
+        const dur = Math.max(0.2, Math.min(5, m.durationSec ?? 0.8));
+        const delay = Math.max(0, Math.min(30, m.delaySec ?? 0));
+        const pExpr = `min(1,max(0,(t-${delay.toFixed(2)})/${dur.toFixed(2)}))`;
+        const easeOut = `(1-pow(1-${pExpr},3))`;
+        if (delay > 0 && !enableClause) {
+          enableClause = `:enable='gte(t,${delay.toFixed(2)})'`;
+        }
+        if (m.kind === 'from-left') {
+          xExpr = `(${baseX})+(-W)*(1-${easeOut})`;
+        } else if (m.kind === 'from-right') {
+          xExpr = `(${baseX})+(W)*(1-${easeOut})`;
+        } else if (m.kind === 'from-top') {
+          yExpr = `(${baseY})+(-H)*(1-${easeOut})`;
+        } else if (m.kind === 'from-bottom' || m.kind === 'drop-bounce') {
+          const dir = m.kind === 'drop-bounce' ? '-H' : 'H';
+          yExpr = `(${baseY})+(${dir})*(1-${easeOut})`;
+        } else if (m.kind === 'path' && m.points && m.points.length >= 2) {
+          const startPt = m.points[0];
+          const midPt = m.points[Math.floor(m.points.length / 2)];
+          const dx0 = ((startPt.dx || 0) / 100) * w;
+          const dy0 = ((startPt.dy || 0) / 100) * h;
+          const dxM = ((midPt.dx || 0) / 100) * w;
+          const dyM = ((midPt.dy || 0) / 100) * h;
+          xExpr = `(${baseX})+if(lt(${pExpr},0.5),(${dx0.toFixed(1)})*(1-${pExpr}*2)+(${dxM.toFixed(1)})*(${pExpr}*2),(${dxM.toFixed(1)})*(1-(${pExpr}-0.5)*2))`;
+          yExpr = `(${baseY})+if(lt(${pExpr},0.5),(${dy0.toFixed(1)})*(1-${pExpr}*2)+(${dyM.toFixed(1)})*(${pExpr}*2),(${dyM.toFixed(1)})*(1-(${pExpr}-0.5)*2))`;
+        }
+      }
+
+      filters.push(`${curV}${ovTag}overlay=x='${xExpr}':y='${yExpr}':shortest=1${enableClause}${nextV}`);
+      curV = nextV;
+    }
+  };
+  const applySubtitles = () => {
+    if (subConcatIdx !== null) {
+      filters.push(`[${subConcatIdx}:v]scale=${w}:${h}:flags=lanczos,format=rgba[subov]`);
+      filters.push(`${curV}[subov]overlay=0:0:shortest=1[vsub]`);
+      curV = '[vsub]';
+    } else if (opts.subtitles && opts.subtitles.length > 0) {
+      assTmpPath = path.join(MEDIA_DIR, `.tmp-sub-${Date.now()}-${Math.random().toString(36).slice(2, 6)}.ass`);
+      writeAssFile(assTmpPath, opts.subtitles, w, h, opts.subtitleStyle);
+      const escapedAss = assTmpPath.replace(/\\/g, '/').replace(/:/g, '\\:');
+      const nextV = '[vsub]';
+      filters.push(`${curV}ass='${escapedAss}'${nextV}`);
+      curV = nextV;
+    }
+  };
+
+  if (opts.overlayAboveSubtitle) {
+    applySubtitles();
+    applyOverlays();
+  } else {
+    applyOverlays();
+    applySubtitles();
   }
 
   const wmText = opts.watermark?.text || opts.watermarkText || '';
@@ -904,12 +932,18 @@ export async function composeFactoryVideo(opts: FactoryComposeOptions): Promise<
       args.push('-f', 'lavfi', '-i', 'anullsrc=channel_layout=stereo:sample_rate=44100', '-map', `${inputIdx}:a`);
     }
 
+    const is4k = Math.max(w, h) >= 2160;
+    const videoQualityArgs = opts.bitrate
+      ? ['-b:v', opts.bitrate]
+      : ['-crf', '18', '-maxrate', is4k ? '24M' : '16M', '-bufsize', is4k ? '48M' : '32M'];
+
     args.push(
       '-t', String(targetDuration),
       '-threads', '0',
       '-c:v', 'libx264',
-      '-preset', 'ultrafast',
-      '-b:v', bitrate,
+      '-preset', 'veryfast',
+      '-pix_fmt', 'yuv420p',
+      ...videoQualityArgs,
       '-c:a', 'aac',
       '-b:a', '192k',
       '-movflags', '+faststart',

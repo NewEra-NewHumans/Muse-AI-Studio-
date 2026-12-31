@@ -1,7 +1,7 @@
 import { Copy, Download, Film, RotateCcw, Save, Upload, X } from 'lucide-react';
 import { useEffect, useRef, useState, type ChangeEvent } from 'react';
 import { useMuseStore } from '../store/useMuseStore';
-import { OriginSubtitleCanvas } from './OriginSubtitleCanvas';
+import { OriginSubtitleCanvas, splitScriptToTimedCues } from './OriginSubtitleCanvas';
 
 export interface CustomSubtitleStyle {
   fontFamily?: string;
@@ -27,6 +27,12 @@ export interface CustomSubtitleStyle {
   bgOpacity?: number;
   bgRadius?: number;
   animation?: string;
+  autoWrapLong?: boolean;
+  maxWordsPerScreen?: number;
+  maxWordsPerLine?: number;
+  balancedTwoLine?: boolean;
+  textAlign?: 'center' | 'left' | 'right';
+  rotateDeg?: number;
   customCode?: string;
   raw?: Record<string, unknown>;
 }
@@ -690,18 +696,31 @@ export function SubtitleEditorModal({
                     <div className="text-zinc-400">暂无透明媒体预览</div>
                   )}
                 </div>
-              ) : (kind === 'subtitle' || kind === 'scroll') && Boolean(window.__vnBridge) ? (
-                <OriginSubtitleCanvas
-                  item={item}
-                  styleObj={st.raw || null}
-                  customText={sampleText}
-                  adjust={st as unknown as Record<string, unknown>}
-                  timeSec={1.2 + (tick % 6) * 0.6}
-                  width={290}
-                  height={515}
-                  className="relative z-10 h-full w-full pointer-events-none object-contain"
-                />
-              ) : kind === 'scroll' ? (
+              ) : (kind === 'subtitle' || kind === 'scroll') && Boolean(window.__vnBridge) ? (() => {
+                const basePreview =
+                  sampleText.trim().split(/\s+/).length <= 4 && kind === 'subtitle'
+                    ? `${sampleText.trim()} puso, ang Diyos ay laging gumagabay`
+                    : sampleText;
+                const cues = splitScriptToTimedCues(basePreview, 6, st as unknown as Record<string, unknown>);
+                const previewCueText = cues[0]?.text || basePreview;
+                return (
+                  <div
+                    style={{ transform: `rotate(${st.rotateDeg ?? 0}deg)` }}
+                    className="relative z-10 h-full w-full pointer-events-none transition-transform duration-150"
+                  >
+                    <OriginSubtitleCanvas
+                      item={item}
+                      styleObj={st.raw || null}
+                      customText={previewCueText}
+                      adjust={st as unknown as Record<string, unknown>}
+                      timeSec={1.2 + (tick % 6) * 0.6}
+                      width={290}
+                      height={515}
+                      className="h-full w-full pointer-events-none object-contain"
+                    />
+                  </div>
+                );
+              })() : kind === 'scroll' ? (
                 <div
                   className={`relative z-10 flex h-[86%] w-[92%] flex-col justify-center overflow-hidden border-x border-amber-400/50 px-3 py-4 transition-all ${
                     st.animation === '左对齐歌词滚屏' ? 'text-left' : 'text-center'
@@ -1050,6 +1069,57 @@ export function SubtitleEditorModal({
                         <span className="font-mono text-zinc-200">{st.letterSpacingPx}px</span>
                       </div>
                       <input type="range" min={-2} max={12} value={st.letterSpacingPx ?? 0} onChange={(e) => setSt({ ...st, letterSpacingPx: Number(e.target.value) })} className="w-full accent-amber-500" />
+                    </label>
+                    <label className="flex items-center gap-2 text-zinc-200 sm:col-span-2 pt-1 border-t border-zinc-800/80">
+                      <input
+                        type="checkbox"
+                        checked={st.autoWrapLong !== false}
+                        onChange={(e) => setSt({ ...st, autoWrapLong: e.target.checked })}
+                      />
+                      <span>超长字幕自动断行</span>
+                      <label className="ml-4 flex items-center gap-1.5 text-zinc-300">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(st.balancedTwoLine)}
+                          onChange={(e) => setSt({ ...st, balancedTwoLine: e.target.checked })}
+                        />
+                        <span>双行均衡分词</span>
+                      </label>
+                    </label>
+                    <label className="space-y-1">
+                      <div className="flex justify-between">
+                        <span className="text-zinc-400">每屏词数 (0=自动)</span>
+                        <span className="font-mono text-zinc-200">{st.maxWordsPerScreen ?? 7}</span>
+                      </div>
+                      <input type="range" min={0} max={16} value={st.maxWordsPerScreen ?? 7} onChange={(e) => setSt({ ...st, maxWordsPerScreen: Number(e.target.value) })} className="w-full accent-amber-500" />
+                    </label>
+                    <label className="space-y-1">
+                      <div className="flex justify-between">
+                        <span className="text-zinc-400">每行词数 (0=自动)</span>
+                        <span className="font-mono text-zinc-200">{st.maxWordsPerLine ?? 0}</span>
+                      </div>
+                      <input type="range" min={0} max={10} value={st.maxWordsPerLine ?? 0} onChange={(e) => setSt({ ...st, maxWordsPerLine: Number(e.target.value) })} className="w-full accent-amber-500" />
+                    </label>
+                    <label className="space-y-1">
+                      <div className="flex justify-between">
+                        <span className="text-zinc-400">文字对齐</span>
+                      </div>
+                      <select
+                        value={st.textAlign || 'center'}
+                        onChange={(e) => setSt({ ...st, textAlign: e.target.value as 'center' | 'left' | 'right' })}
+                        className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-2 py-1 text-zinc-100"
+                      >
+                        <option value="center">居中对齐 (Center)</option>
+                        <option value="left">左对齐 (Left)</option>
+                        <option value="right">右对齐 (Right)</option>
+                      </select>
+                    </label>
+                    <label className="space-y-1">
+                      <div className="flex justify-between">
+                        <span className="text-zinc-400">旋转角度</span>
+                        <span className="font-mono text-zinc-200">{st.rotateDeg ?? 0}°</span>
+                      </div>
+                      <input type="range" min={-15} max={15} value={st.rotateDeg ?? 0} onChange={(e) => setSt({ ...st, rotateDeg: Number(e.target.value) })} className="w-full accent-amber-500" />
                     </label>
                     {kind === 'scroll' && (
                       <>

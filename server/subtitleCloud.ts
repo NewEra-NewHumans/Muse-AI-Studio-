@@ -572,9 +572,13 @@ export async function importCloudItemToLocal(item: CloudCatalogItem & { _cloudBa
 
   let jsonCachedPath: string | null = null;
   if (item.assets?.json_url) {
-    const dl = await downloadToCacheIfNeeded(item.assets.json_url, `${item.id}.json`);
-    jsonCachedPath = dl.filePath;
-    cachedFiles.push(dl.filePath);
+    try {
+      const dl = await downloadToCacheIfNeeded(item.assets.json_url, `${item.id}.json`);
+      jsonCachedPath = dl.filePath;
+      cachedFiles.push(dl.filePath);
+    } catch {
+      // Optional metadata JSON may be missing (404) on remote storage; catalog item already carries style
+    }
   }
 
   let effectAssetId: string | null = null;

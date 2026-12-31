@@ -1777,6 +1777,7 @@ app.post('/api/factory/compose-edition', async (req, res) => {
       subtitleStyle = {},
       subtitlePos = { x: 50, y: 68, scale: 100 },
       subtitleCuesPngs = [],
+      overlayAboveSubtitle = false,
       outputFilename,
       overlayUrls = [],
       borderOverlay,
@@ -1834,7 +1835,7 @@ app.post('/api/factory/compose-edition', async (req, res) => {
       if (anim && typeof anim.url === 'string' && anim.url.startsWith('/media/')) {
         const ax = Math.max(0.05, Math.min(0.95, Number(anim.x ?? 50) / 100));
         const ay = Math.max(0.05, Math.min(0.95, Number(anim.y ?? 34) / 100));
-        const ascale = Math.max(0.1, Math.min(2.5, 0.46 * (Number(anim.scale ?? 100) / 100)));
+        const ascale = Math.max(0.08, Math.min(2.5, 0.26 * (Number(anim.scale ?? 100) / 100)));
         overlays.push({
           filePath: resolveMediaFile(anim.url),
           opacity: 1,
@@ -1882,6 +1883,7 @@ app.post('/api/factory/compose-edition', async (req, res) => {
           scalePercent: Number(subtitlePos?.scale ?? 100),
         },
         subtitleOverlayCues: subtitleOverlayCues.length > 0 ? subtitleOverlayCues : undefined,
+        overlayAboveSubtitle: Boolean(overlayAboveSubtitle),
         overlays,
         videoAdjust,
         videoLayout,
@@ -1912,7 +1914,7 @@ app.post('/api/factory/compose-edition', async (req, res) => {
       tags: ['制作框导出', rawTitle, ...(transparentWebm ? ['透明WebM'] : [])],
       deduplicate: false,
     });
-    res.json({ ok: true, outputUrl: reg.asset.url, assetId: reg.asset.id, format: ext, filename: `${rawTitle}.${ext}` });
+    res.json({ ok: true, outputUrl: reg.asset.url, assetId: reg.asset.id, format: ext, filename: `${rawTitle}.${ext}`, savedPath: outPath });
   } catch (err) {
     res.status(400).json({ error: err instanceof Error ? err.message : '合成失败' });
   }
@@ -2004,6 +2006,28 @@ app.delete('/api/prompts/:id', (req, res) => {
 app.post('/api/system/backup', (_req, res) => {
   const backupFile = backupDatabase();
   res.json({ ok: true, backupFile });
+});
+
+app.post('/api/system/open-folder', async (req, res) => {
+  try {
+    const raw = String(req.body?.filePath || '').trim();
+    if (!raw) return res.status(400).json({ error: '缺少文件路径' });
+    const resolved = raw.startsWith('/media/') || raw.startsWith('/exports/') ? resolveMediaFile(raw) : path.resolve(raw);
+    const { execFile } = await import('node:child_process');
+    if (process.platform === 'win32') {
+      if (fs.existsSync(resolved) && fs.statSync(resolved).isFile()) {
+        execFile('explorer.exe', [`/select,"${resolved}"`], { windowsVerbatimArguments: true }, () => {});
+      } else {
+        const dir = fs.existsSync(resolved) ? resolved : path.dirname(resolved);
+        execFile('explorer.exe', [`"${dir}"`], { windowsVerbatimArguments: true }, () => {});
+      }
+    } else if (process.platform === 'darwin') {
+      execFile('open', ['-R', resolved], () => {});
+    }
+    res.json({ ok: true, path: resolved });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : '打开目录失败' });
+  }
 });
 
 app.post('/api/system/pick-folder', async (_req, res) => {

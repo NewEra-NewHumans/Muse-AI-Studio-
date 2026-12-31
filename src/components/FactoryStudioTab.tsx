@@ -5,8 +5,11 @@ import {
   CloudDownload,
   Download,
   Flame,
+  FolderOpen,
+  Layers,
   Loader2,
   Pause,
+  Pin,
   Play,
   Plus,
   RotateCcw,
@@ -26,7 +29,9 @@ import { useMuseStore } from '../store/useMuseStore';
 import type { AudioAssetItem, TextDocumentItem, VideoAssetItem } from '../types';
 import { DEFAULT_MOTION, type LayerMotion, MOTION_OPTIONS, motionAt } from '../utils/layerMotion';
 import { DEFAULT_VIDEO_ADJUST, type VideoAdjust, videoAdjustToCssFilter } from '../utils/videoAdjust';
-import { ensureOriginKernelLoaded, OriginSubtitleCanvas, renderSubtitleCuesToPngs, resetOriginKernelCache } from './OriginSubtitleCanvas';
+import { ensureOriginKernelLoaded, OriginSubtitleCanvas, renderSubtitleCuesToPngs, resetOriginKernelCache, splitScriptToTimedCues } from './OriginSubtitleCanvas';
+import { CustomAssetModal, type CustomAssetCategory } from './CustomAssetModal';
+import { GroupTemplateModal, type StudioGroup, type StudioPresetTemplate } from './GroupTemplateModal';
 import { type CustomSubtitleStyle, SubtitleEditorModal } from './SubtitleEditorModal';
 import { TextAudioModal } from './TextAudioModal';
 import { VideoAdjustModal } from './VideoAdjustModal';
@@ -219,6 +224,8 @@ export interface StudioEdition {
   animationUrl?: string;
   animationPos?: { x: number; y: number; scale: number };
   animationLayers?: StudioAnimationLayer[];
+  overlayAboveSubtitle?: boolean;
+  groupId?: string;
   exportedUrl?: string;
   exportedWebmUrl?: string;
 }
@@ -525,6 +532,39 @@ export function FactoryStudioTab({
   const [videoAdjustModalOpen, setVideoAdjustModalOpen] = useState(false);
   const [textAudioModalOpen, setTextAudioModalOpen] = useState(false);
   const [textAudioDefaultType, setTextAudioDefaultType] = useState<'auto' | 'short' | 'long'>('auto');
+  const [customAssetModalOpen, setCustomAssetModalOpen] = useState(false);
+  const [showCustomAssets, setShowCustomAssets] = useState<boolean>(() => {
+    try {
+      const v = localStorage.getItem('muse_show_custom_assets');
+      return v === null ? true : v === 'true';
+    } catch {
+      return true;
+    }
+  });
+  const [pinCustomAssets, setPinCustomAssets] = useState<boolean>(() => {
+    try {
+      const v = localStorage.getItem('muse_pin_custom_assets');
+      return v === null ? true : v === 'true';
+    } catch {
+      return true;
+    }
+  });
+  const [customAssets, setCustomAssets] = useState<Array<Record<string, unknown>>>([]);
+  const [groupModalOpen, setGroupModalOpen] = useState(false);
+  const [groups, setGroups] = useState<StudioGroup[]>(() => {
+    try {
+      return JSON.parse(localStorage.getItem('muse_studio_groups') || '[]') as StudioGroup[];
+    } catch {
+      return [];
+    }
+  });
+  const [templates, setTemplates] = useState<StudioPresetTemplate[]>(() => {
+    try {
+      return JSON.parse(localStorage.getItem('muse_studio_templates') || '[]') as StudioPresetTemplate[];
+    } catch {
+      return [];
+    }
+  });
   const [animDrawerOpen, setAnimDrawerOpen] = useState(true);
   const [motionDrawerOpen, setMotionDrawerOpen] = useState(true);
   const motionRafRef = useRef<number | null>(null);
@@ -603,6 +643,9 @@ export function FactoryStudioTab({
     total: number;
     currentName: string;
     percent: number;
+    done?: boolean;
+    elapsedSec?: number;
+    savedItems?: Array<{ name: string; path: string; url: string }>;
   } | null>(null);
   const exportCancelRef = useRef(false);
 
@@ -613,8 +656,17 @@ export function FactoryStudioTab({
     }
     const start = Date.now();
     const timer = setInterval(() => {
-      setExportElapsedSec(Math.floor((Date.now() - start) / 1000));
-    }, 1000);
+      const elapsed = Math.floor((Date.now() - start) / 1000);
+      setExportElapsedSec(elapsed);
+      setExportProgress((prev) => {
+        if (!prev || prev.done) return prev;
+        const basePct = Math.round((prev.current / Math.max(1, prev.total)) * 100);
+        const spanPct = Math.round(100 / Math.max(1, prev.total));
+        const smoothInItem = Math.round(spanPct * 0.88 * (1 - Math.exp(-elapsed / 10)));
+        const nextPct = Math.max(prev.percent, Math.min(95, basePct + Math.max(12, smoothInItem)));
+        return nextPct === prev.percent ? prev : { ...prev, percent: nextPct };
+      });
+    }, 500);
     return () => clearInterval(timer);
   }, [exporting]);
 
@@ -657,6 +709,38 @@ export function FactoryStudioTab({
       })
       .catch(() => {});
   }, []);
+
+  const loadCustomAssetsForTab = async (tab: ResourceTab) => {
+    if (!CLOUD_TABS.has(tab)) {
+      setCustomAssets([]);
+      return;
+    }
+    try {
+      const list = await api.listAssets({ folder: `custom-${tab}` });
+      const mapped = (list || []).map((a) => ({
+        id: `CUSTOM-${a.id.slice(-6).toUpperCase()}`,
+        _assetId: a.id,
+        _isCustomAsset: true,
+        _cloudLabel: '本地自定义',
+        name: a.name,
+        category: CLOUD_CAT_MAP[tab as Exclude<ResourceTab, 'text_audio' | 'video'>] || tab,
+        font_family: '本地素材',
+        downloads_total: 0,
+        localUrl: a.url,
+        assets: a.url.toLowerCase().endsWith('.webm') || a.url.toLowerCase().endsWith('.mp4')
+          ? { webm_alpha_url: a.url, poster_url: a.thumbnail_url || undefined }
+          : { poster_url: a.url },
+        style: {},
+      }));
+      setCustomAssets(mapped);
+    } catch {
+      setCustomAssets([]);
+    }
+  };
+
+  useEffect(() => {
+    loadCustomAssetsForTab(resTab);
+  }, [resTab]);
 
   useEffect(() => {
     if (!activeEd) return;
@@ -830,6 +914,39 @@ export function FactoryStudioTab({
     if (openModal && !['animation'].includes(resTab)) {
       setEditingSubItem(item);
     }
+    if (item._isCustomAsset) {
+      const localUrl = String(item.localUrl || '');
+      if (resTab === 'border') {
+        updateActiveEd({ borderCode: id, borderName: name, borderUrl: localUrl });
+      } else if (resTab === 'particle') {
+        updateActiveEd({ particleCode: id, particleName: name, particleUrl: localUrl });
+      } else if (resTab === 'animation' && localUrl) {
+        const existingLayers = activeEd.animationLayers ?? [];
+        if (existingLayers.length >= 20) return showToast('单版最多叠加 20 个动画元素');
+        const newLayer: StudioAnimationLayer = {
+          id: `layer-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+          code: id,
+          name,
+          url: localUrl,
+          x: 50 + ((existingLayers.length % 3) - 1) * 14,
+          y: 34 + (Math.floor(existingLayers.length / 3) % 3) * 10,
+          scale: 100,
+          motion: { ...DEFAULT_MOTION },
+        };
+        const nextLayers = [...existingLayers, newLayer];
+        updateActiveEd({ animationCode: id, animationName: name, animationUrl: localUrl, animationLayers: nextLayers });
+        setActiveLayerId(newLayer.id);
+      } else {
+        updateActiveEd({
+          subtitleCode: id,
+          subtitleName: name,
+          subtitleItem: item,
+          subtitleStyle: (item.style as Record<string, unknown>) || {},
+        });
+      }
+      showToast(`已应用自定义素材 ${name}`);
+      return;
+    }
     if (item._isLocalPreset) {
       updateActiveEd({
         subtitleCode: id,
@@ -840,17 +957,27 @@ export function FactoryStudioTab({
       showToast(`已选用本地新款字幕 ${id}`);
       return;
     }
+    if (['subtitle', 'scroll', 'combo', 'autopack', 'advent'].includes(resTab)) {
+      updateActiveEd({
+        subtitleCode: id,
+        subtitleName: name,
+        subtitleItem: item,
+        subtitleStyle: (item.style as Record<string, unknown>) || {},
+      });
+      showToast(`已选用字幕 ${id}`);
+      api
+        .importCloudItem(item)
+        .then((imported) => {
+          if (imported?.style) {
+            updateActiveEd({ subtitleStyle: imported.style });
+          }
+        })
+        .catch(() => {});
+      return;
+    }
     try {
       const imported = await api.importCloudItem(item);
-      if (['subtitle', 'scroll', 'combo', 'autopack', 'advent'].includes(resTab)) {
-        updateActiveEd({
-          subtitleCode: id,
-          subtitleName: name,
-          subtitleItem: item,
-          subtitleStyle: imported.style || (item.style as Record<string, unknown>) || {},
-        });
-        showToast(`已选用字幕 ${id}`);
-      } else if (resTab === 'border') {
+      if (resTab === 'border') {
         updateActiveEd({ borderCode: id, borderName: name, borderUrl: imported.localUrl });
       } else if (resTab === 'particle') {
         updateActiveEd({ particleCode: id, particleName: name, particleUrl: imported.localUrl });
@@ -1009,6 +1136,7 @@ export function FactoryStudioTab({
       let firstDownloadName = '';
       let savedFolderCount = 0;
       let lastSavedPath = '';
+      const savedItems: Array<{ name: string; path: string; url: string }> = [];
       for (let idx = 0; idx < valid.length; idx++) {
         if (exportCancelRef.current) break;
         const ed = valid[idx];
@@ -1066,6 +1194,7 @@ export function FactoryStudioTab({
           subtitleStyle: ed.subtitleStyle,
           subtitlePos: ed.subtitlePos,
           subtitleCuesPngs,
+          overlayAboveSubtitle: Boolean(ed.overlayAboveSubtitle),
           overlayUrls,
           borderOverlay: ed.borderUrl ? { url: ed.borderUrl, ...(ed.borderPos ?? { x: 50, y: 50, scale: 100 }) } : undefined,
           animationOverlays: anims,
@@ -1109,9 +1238,12 @@ export function FactoryStudioTab({
             });
             savedFolderCount++;
             lastSavedPath = saved.savedPath;
+            savedItems.push({ name: fileOutName, path: saved.savedPath, url: res.outputUrl });
           } catch {
-            // Fall back to browser download if folder write fails
+            savedItems.push({ name: fileOutName, path: res.savedPath || res.outputUrl, url: res.outputUrl });
           }
+        } else {
+          savedItems.push({ name: fileOutName, path: res.savedPath || res.outputUrl, url: res.outputUrl });
         }
         if (!firstDownloadUrl) {
           firstDownloadUrl = res.outputUrl;
@@ -1129,7 +1261,17 @@ export function FactoryStudioTab({
       const totalSec = Math.max(1, Math.round((Date.now() - startMs) / 1000));
       if (exportCancelRef.current) {
         showToast(`已取消导出（已完成 ${okCount} 版，耗时 ${totalSec}s）`);
+        setExportProgress(null);
       } else {
+        setExportProgress({
+          current: okCount,
+          total: valid.length,
+          currentName: firstDownloadName || '导出完成',
+          percent: 100,
+          done: true,
+          elapsedSec: totalSec,
+          savedItems,
+        });
         showToast(
           transparentWebm
             ? `导出完成：已生成 ${okCount} 版透明 WebM（耗时 ${totalSec}s）`
@@ -1158,9 +1300,9 @@ export function FactoryStudioTab({
       }
     } catch (err) {
       showToast(err instanceof Error ? err.message : '导出失败');
+      setExportProgress(null);
     } finally {
       setExporting(false);
-      setExportProgress(null);
     }
   };
 
@@ -1218,6 +1360,51 @@ export function FactoryStudioTab({
             }`}
           >
             <Stamp className="h-3 w-3 text-emerald-400" /> + 加水印{watermark.text.trim() ? ' (已开)' : ''}
+          </button>
+          <button
+            type="button"
+            onClick={() => setCustomAssetModalOpen(true)}
+            className="inline-flex items-center gap-1 rounded-lg border border-sky-500/40 bg-sky-600/15 px-2 py-1 text-[11px] font-medium text-sky-200 hover:bg-sky-600/25"
+          >
+            <Plus className="h-3 w-3" /> 自定义素材
+          </button>
+          <div className="inline-flex items-center overflow-hidden rounded-lg border border-zinc-700 bg-zinc-950 text-[10px]">
+            <button
+              type="button"
+              onClick={() => {
+                const next = !showCustomAssets;
+                setShowCustomAssets(next);
+                try {
+                  localStorage.setItem('muse_show_custom_assets', String(next));
+                } catch {}
+                showToast(next ? '已开启自定义素材展示' : '已隐藏自定义素材');
+              }}
+              className={`px-2 py-1 font-medium ${showCustomAssets ? 'bg-emerald-600/30 text-emerald-200' : 'text-zinc-400 hover:text-zinc-200'}`}
+            >
+              素材展示:{showCustomAssets ? '开' : '关'}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const next = !pinCustomAssets;
+                setPinCustomAssets(next);
+                try {
+                  localStorage.setItem('muse_pin_custom_assets', String(next));
+                } catch {}
+                showToast(next ? '已将自定义素材置顶展示' : '已取消自定义素材置顶');
+              }}
+              title="切换自定义素材置顶"
+              className={`inline-flex items-center gap-0.5 border-l border-zinc-700 px-2 py-1 ${pinCustomAssets ? 'bg-amber-600/30 text-amber-200' : 'text-zinc-400 hover:text-zinc-200'}`}
+            >
+              <Pin className="h-2.5 w-2.5" /> 置顶
+            </button>
+          </div>
+          <button
+            type="button"
+            onClick={() => setGroupModalOpen(true)}
+            className="inline-flex items-center gap-1 rounded-lg border border-amber-500/40 bg-amber-600/15 px-2 py-1 text-[11px] font-medium text-amber-200 hover:bg-amber-600/25"
+          >
+            <Layers className="h-3 w-3" /> 分组/模板库 ({groups.length})
           </button>
         </div>
 
@@ -1426,6 +1613,8 @@ export function FactoryStudioTab({
             onPointerDown={() => {
               if (activeLayerMode === 'video' && activeEd.videoUrl) {
                 setDragMode('video');
+              } else if (activeLayerMode === 'subtitle') {
+                setDragMode('sub');
               }
             }}
             className="relative aspect-[9/16] w-full max-w-[265px] xl:max-w-[290px] mx-auto shrink-0 overflow-hidden rounded-2xl border border-zinc-800 bg-zinc-950 select-none"
@@ -1677,7 +1866,7 @@ export function FactoryStudioTab({
                     }}
                     title="点击拖动调整位置；按住 Shift+拖动录制自定义飞入路径；滚轮缩放"
                     className={`group/anim absolute cursor-move rounded-lg p-0.5 ${
-                      activeLayerMode === 'element' ? 'z-20' : 'z-10'
+                      activeLayerMode === 'element' ? 'z-20' : activeEd.overlayAboveSubtitle ? 'z-15' : 'z-10'
                     } ${
                       isActiveLayer ? 'border border-dashed border-sky-300 ring-1 ring-sky-400/60' : 'border border-transparent hover:border-sky-400/50'
                     }`}
@@ -1831,28 +2020,35 @@ export function FactoryStudioTab({
               </div>
             </div>
 
-            {/* Full 9:16 Live 1:1 Subtitle Canvas (un-squashed) */}
-            {activeEd.subtitleItem && originKernelReady && (
-              <div
-                style={{
-                  transform: `translate(${activeEd.subtitlePos.x - 50}%, ${activeEd.subtitlePos.y - 68}%) scale(${activeEd.subtitlePos.scale / 100})`,
-                  transformOrigin: '50% 68%',
-                }}
-                className="pointer-events-none absolute inset-0 z-10"
-              >
-                <OriginSubtitleCanvas
-                  key={activeEd.textDocId || activeEd.scriptText?.slice(0, 24) || 'default'}
-                  item={activeEd.subtitleItem}
-                  styleObj={activeEd.subtitleStyle}
-                  customText={activeEd.scriptText || ''}
-                  timeSec={currentTime > 0 ? currentTime : 0.35}
-                  adjust={activeEd.subtitleStyle || null}
-                  width={360}
-                  height={640}
-                  className="h-full w-full pointer-events-none"
-                />
-              </div>
-            )}
+            {/* Full 9:16 Live 1:1 Subtitle Canvas (audio-synced cue + rotation) */}
+            {activeEd.subtitleItem && originKernelReady && (() => {
+              const cues = splitScriptToTimedCues(activeEd.scriptText || '', duration || 15, activeEd.subtitleStyle || null);
+              const activeCue = cues.length > 0 ? cues.find((c) => currentTime >= c.startSec && currentTime < c.endSec) || cues[cues.length - 1] : null;
+              const cueText = activeCue ? activeCue.text : activeEd.scriptText || '';
+              const cueLocalT = currentTime > 0 && activeCue ? Math.max(0.45, currentTime - activeCue.startSec) : 0.95;
+              const rotDeg = Number((activeEd.subtitleStyle as Record<string, unknown> | undefined)?.rotateDeg ?? 0);
+              return (
+                <div
+                  style={{
+                    transform: `translate(${activeEd.subtitlePos.x - 50}%, ${activeEd.subtitlePos.y - 68}%) scale(${activeEd.subtitlePos.scale / 100}) rotate(${rotDeg}deg)`,
+                    transformOrigin: '50% 68%',
+                  }}
+                  className={`pointer-events-none absolute inset-0 ${activeEd.overlayAboveSubtitle ? 'z-10' : 'z-20'}`}
+                >
+                  <OriginSubtitleCanvas
+                    key={activeEd.textDocId || activeEd.scriptText?.slice(0, 24) || 'default'}
+                    item={activeEd.subtitleItem}
+                    styleObj={activeEd.subtitleStyle}
+                    customText={cueText}
+                    timeSec={cueLocalT}
+                    adjust={activeEd.subtitleStyle || null}
+                    width={360}
+                    height={640}
+                    className="h-full w-full pointer-events-none"
+                  />
+                </div>
+              );
+            })()}
 
             {/* Draggable Live 1:1 Subtitle Handle (aligned directly over rendered text) */}
             <div
@@ -2081,6 +2277,15 @@ export function FactoryStudioTab({
             </button>
             {animDrawerOpen && (
               <div className="space-y-1.5 pt-1">
+                <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-zinc-800 bg-zinc-900/70 px-2 py-1 text-[10px] text-zinc-200">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(activeEd.overlayAboveSubtitle)}
+                    onChange={(e) => updateActiveEd({ overlayAboveSubtitle: e.target.checked })}
+                    className="h-3 w-3 accent-amber-500"
+                  />
+                  <span>覆层显示在动态字幕上方（不勾选则文字在人物/特效前面）</span>
+                </label>
                 {(activeEd.animationLayers ?? []).map((l, idx) => (
                   <div
                     key={l.id}
@@ -3066,7 +3271,12 @@ export function FactoryStudioTab({
                   ) : (
                     <>
                       <div className="grid gap-3 grid-cols-2 sm:grid-cols-3 xl:grid-cols-4">
-                        {cloudItems.map((item, idx) => {
+                        {(showCustomAssets
+                          ? pinCustomAssets
+                            ? [...customAssets, ...cloudItems]
+                            : [...cloudItems, ...customAssets]
+                          : cloudItems
+                        ).map((item, idx) => {
                           const id = String(item.id);
                           const uniqueKey = `${String(item._cloudBaseUrl || 'local')}:${id}:${idx}`;
                           const style = (item.style as Record<string, unknown>) || {};
@@ -3287,35 +3497,164 @@ export function FactoryStudioTab({
           onClose={() => setTextAudioModalOpen(false)}
         />
       )}
+      {customAssetModalOpen && (
+        <CustomAssetModal
+          defaultCategory={(['subtitle', 'scroll', 'animation', 'particle', 'border'].includes(resTab) ? resTab : 'animation') as CustomAssetCategory}
+          onUploaded={(cat) => {
+            setResTab(cat);
+            loadCustomAssetsForTab(cat);
+          }}
+          onClose={() => setCustomAssetModalOpen(false)}
+        />
+      )}
+      {groupModalOpen && (
+        <GroupTemplateModal
+          editions={editions}
+          activeEd={activeEd}
+          groups={groups}
+          templates={templates}
+          onSaveGroups={(next) => {
+            setGroups(next);
+            try {
+              localStorage.setItem('muse_studio_groups', JSON.stringify(next));
+            } catch {}
+          }}
+          onSaveTemplates={(next) => {
+            setTemplates(next);
+            try {
+              localStorage.setItem('muse_studio_templates', JSON.stringify(next));
+            } catch {}
+          }}
+          onAssignGroup={(editionIds, groupId) => {
+            const setIds = new Set(editionIds);
+            setEditions((prev) => prev.map((e) => (setIds.has(e.id) ? { ...e, groupId } : e)));
+            showToast(groupId ? `已将 ${editionIds.length} 个制作框加入分组` : '已移除分组');
+          }}
+          onDuplicateEdition={(editionId) => {
+            const src = editions.find((e) => e.id === editionId);
+            if (!src) return;
+            const copyId = `ed-${Date.now()}-${Math.random().toString(36).slice(2, 4)}`;
+            const copyEd: StudioEdition = { ...src, id: copyId, name: `${src.name}-副本`, exportedUrl: undefined, exportedWebmUrl: undefined };
+            setEditions((prev) => [...prev, copyEd]);
+            setActiveEdId(copyId);
+            showToast(`已复制制作框「${src.name}」`);
+          }}
+          onDuplicateGroup={(groupId) => {
+            const targets = editions.filter((e) => e.groupId === groupId);
+            if (targets.length === 0) return showToast('该分组内暂无制作框');
+            const newGrpId = `grp-${Date.now()}`;
+            const oldGrp = groups.find((g) => g.id === groupId);
+            const nextGroups = [...groups, { id: newGrpId, name: `${oldGrp?.name || '分组'}-副本` }];
+            setGroups(nextGroups);
+            try {
+              localStorage.setItem('muse_studio_groups', JSON.stringify(nextGroups));
+            } catch {}
+            const copies = targets.map((src, i) => ({
+              ...src,
+              id: `ed-${Date.now()}-${i}`,
+              name: `${src.name}-组副本`,
+              groupId: newGrpId,
+              exportedUrl: undefined,
+              exportedWebmUrl: undefined,
+            }));
+            setEditions((prev) => [...prev, ...copies]);
+            showToast(`已整组复制 ${copies.length} 个制作框`);
+          }}
+          onApplyTemplate={(tpl, asNew) => {
+            if (asNew) {
+              const nid = `ed-${Date.now()}`;
+              const newEd: StudioEdition = {
+                ...activeEd,
+                ...tpl.snapshot,
+                id: nid,
+                name: `${tpl.name}`,
+                exportedUrl: undefined,
+                exportedWebmUrl: undefined,
+              };
+              setEditions((prev) => [...prev, newEd]);
+              setActiveEdId(nid);
+              showToast(`已用模板「${tpl.name}」新建制作框`);
+            } else {
+              updateActiveEd({ ...tpl.snapshot });
+              showToast(`已将模板「${tpl.name}」套用到当前版`);
+            }
+          }}
+          onClose={() => setGroupModalOpen(false)}
+        />
+      )}
       {exportProgress && (
-        <div className="fixed bottom-5 right-5 z-50 w-80 rounded-2xl border border-amber-500/40 bg-zinc-900/95 p-4 text-xs text-zinc-100 shadow-2xl backdrop-blur">
+        <div className="fixed bottom-5 right-5 z-50 w-96 rounded-2xl border border-amber-500/40 bg-zinc-900/95 p-4 text-xs text-zinc-100 shadow-2xl backdrop-blur">
           <div className="mb-1.5 flex items-center justify-between">
-            <span className="font-semibold text-amber-300">
-              {t('exporting_title')} {exportProgress.current}/{exportProgress.total}
+            <span className={`font-semibold ${exportProgress.done ? 'text-emerald-400' : 'text-amber-300'}`}>
+              {exportProgress.done
+                ? `导出完成 (${exportProgress.current}/${exportProgress.total})`
+                : `${t('exporting_title')} ${exportProgress.current}/${exportProgress.total}`}
             </span>
             <span className="font-mono text-[11px] text-zinc-300">
-              {t('elapsed')} {exportElapsedSec}s · {exportProgress.percent}%
+              {exportProgress.done
+                ? `耗时 ${exportProgress.elapsedSec ?? 0}s · 100%`
+                : `${t('elapsed')} ${exportElapsedSec}s · ${exportProgress.percent}%`}
             </span>
           </div>
-          <div className="mb-2 text-[11px] text-zinc-400">
-            正在合成：{exportProgress.currentName}（FFmpeg 渲染中，请勿关闭页面）
-          </div>
-          <div className="mb-3 h-2 w-full overflow-hidden rounded-full bg-zinc-800">
-            <div
-              className="h-full rounded-full bg-amber-500 transition-all duration-300"
-              style={{ width: `${exportProgress.percent}%` }}
-            />
-          </div>
-          <button
-            type="button"
-            onClick={() => {
-              exportCancelRef.current = true;
-              showToast('正在取消剩余导出任务...');
-            }}
-            className="w-full rounded-xl border border-zinc-700 bg-zinc-950 py-1.5 text-[11px] text-rose-300 hover:bg-zinc-800"
-          >
-            取消导出
-          </button>
+          {!exportProgress.done ? (
+            <>
+              <div className="mb-2 text-[11px] text-zinc-400">
+                正在合成：{exportProgress.currentName}（FFmpeg 渲染中，请勿关闭页面）
+              </div>
+              <div className="mb-3 h-2 w-full overflow-hidden rounded-full bg-zinc-800">
+                <div
+                  className="h-full rounded-full bg-amber-500 transition-all duration-300"
+                  style={{ width: `${exportProgress.percent}%` }}
+                />
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  exportCancelRef.current = true;
+                  showToast('正在取消剩余导出任务...');
+                }}
+                className="w-full rounded-xl border border-zinc-700 bg-zinc-950 py-1.5 text-[11px] text-rose-300 hover:bg-zinc-800"
+              >
+                取消导出
+              </button>
+            </>
+          ) : (
+            <div className="space-y-2">
+              <div className="max-h-32 space-y-1.5 overflow-y-auto">
+                {(exportProgress.savedItems || []).map((si, idx) => (
+                  <div key={idx} className="flex items-center justify-between gap-2 rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5">
+                    <div className="min-w-0">
+                      <div className="truncate font-medium text-zinc-100">{si.name}</div>
+                      <div className="truncate text-[10px] text-zinc-500">{si.path}</div>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => api.openFolder(si.path).catch(() => showToast('打开目录失败'))}
+                        className="inline-flex items-center gap-1 rounded-md border border-sky-500/40 bg-sky-600/20 px-2 py-1 text-[10px] text-sky-200 hover:bg-sky-600/30"
+                      >
+                        <FolderOpen className="h-3 w-3" /> 打开路径
+                      </button>
+                      <a
+                        href={si.url}
+                        download={si.name}
+                        className="rounded-md bg-emerald-600 px-2 py-1 text-[10px] font-semibold text-white hover:bg-emerald-500"
+                      >
+                        下载
+                      </a>
+                    </div>
+                  </div>
+                ))}
+              </div>
+              <button
+                type="button"
+                onClick={() => setExportProgress(null)}
+                className="w-full rounded-xl border border-zinc-700 bg-zinc-950 py-1.5 text-[11px] text-zinc-300 hover:bg-zinc-800"
+              >
+                关闭提示
+              </button>
+            </div>
+          )}
         </div>
       )}
     </div>
