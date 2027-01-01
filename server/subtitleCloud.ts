@@ -811,3 +811,56 @@ export async function getOriginBundle(): Promise<{ code: string; fontsJson: stri
     throw err;
   }
 }
+
+export async function proxyCloudAdventAsset(relPath: string, prefix: 'advent' | 'r2' = 'advent'): Promise<{ buffer: Buffer; contentType: string }> {
+  const clean = relPath.replace(/^\/+/, '').replace(/\\/g, '/');
+  if (!clean || clean.includes('..') || clean.includes('\0') || !/\.(png|jpe?g|webp|gif|svg|ttf|otf|woff2?|js|json)$/i.test(clean)) {
+    throw new Error(`非法的 ${prefix} 资源路径`);
+  }
+  const cacheDir = path.join(SUBTITLE_CACHE_DIR, prefix);
+  const localPath = path.resolve(cacheDir, clean);
+  if (!localPath.startsWith(path.resolve(cacheDir))) {
+    throw new Error('非法的路径访问');
+  }
+  const ext = path.extname(clean).toLowerCase();
+  const mimeMap: Record<string, string> = {
+    '.png': 'image/png',
+    '.jpg': 'image/jpeg',
+    '.jpeg': 'image/jpeg',
+    '.webp': 'image/webp',
+    '.gif': 'image/gif',
+    '.svg': 'image/svg+xml',
+    '.ttf': 'font/ttf',
+    '.otf': 'font/otf',
+    '.woff': 'font/woff',
+    '.woff2': 'font/woff2',
+    '.js': 'application/javascript; charset=utf-8',
+    '.json': 'application/json; charset=utf-8',
+  };
+  const contentType = mimeMap[ext] || 'application/octet-stream';
+
+  if (fs.existsSync(localPath) && fs.statSync(localPath).size > 0) {
+    return { buffer: fs.readFileSync(localPath), contentType };
+  }
+
+  const urls = requireCloudBaseUrls();
+  for (const baseUrl of urls) {
+    try {
+      const resp = await fetch(`${baseUrl}/${prefix}/${clean}`, {
+        headers: HEADERS,
+        signal: AbortSignal.timeout(15000),
+      });
+      if (resp.ok) {
+        const buf = Buffer.from(await resp.arrayBuffer());
+        if (buf.length > 0) {
+          fs.mkdirSync(path.dirname(localPath), { recursive: true });
+          fs.writeFileSync(localPath, buf);
+          return { buffer: buf, contentType };
+        }
+      }
+    } catch {
+      // try next library
+    }
+  }
+  throw new Error(`${prefix} 资源下载失败: ${clean}`);
+}

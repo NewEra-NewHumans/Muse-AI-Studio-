@@ -49,6 +49,7 @@ import {
   getOriginBundle,
   getSavedCloudConfig,
   importCloudItemToLocal,
+  proxyCloudAdventAsset,
   removeSubtitleCloudUrl,
   syncAllSubtitleClouds,
   toggleSubtitleCloudUrl,
@@ -95,7 +96,7 @@ app.use(
     },
   })
 );
-app.use(express.json({ limit: '50mb' }));
+app.use(express.json({ limit: '250mb' }));
 
 const ALLOWED_MEDIA_EXTS = new Set([
   '.mp4', '.mov', '.mkv', '.avi', '.webm',
@@ -1497,7 +1498,31 @@ app.post('/api/voice/elevenlabs/tts', async (req, res) => {
   }
 });
 
-// Origin 1:1 Subtitle Renderer Bundle
+// Origin 1:1 Subtitle Renderer Bundle & Advent/R2 Asset Proxy
+app.use('/advent', async (req, res) => {
+  try {
+    const rel = req.path.replace(/^\/+/, '');
+    const { buffer, contentType } = await proxyCloudAdventAsset(rel, 'advent');
+    res.setHeader('Content-Type', contentType);
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    res.send(buffer);
+  } catch (err) {
+    res.status(404).json({ error: err instanceof Error ? err.message : 'Advent 资源不存在' });
+  }
+});
+
+app.use('/r2', async (req, res) => {
+  try {
+    const rel = req.path.replace(/^\/+/, '');
+    const { buffer, contentType } = await proxyCloudAdventAsset(rel, 'r2');
+    res.setHeader('Content-Type', contentType);
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    res.send(buffer);
+  } catch (err) {
+    res.status(404).json({ error: err instanceof Error ? err.message : 'R2 资源不存在' });
+  }
+});
+
 app.get('/api/subtitle-cloud/origin-bundle', async (_req, res) => {
   try {
     const bundle = await getOriginBundle();

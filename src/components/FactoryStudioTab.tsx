@@ -1093,9 +1093,13 @@ export function FactoryStudioTab({
         .importCloudItem(item)
         .then((imported) => {
           if (imported?.style) {
+            const merged = {
+              ...((item.style as Record<string, unknown>) || {}),
+              ...(imported.style || {}),
+            };
             updateActiveEd({
-              subtitleStyle: imported.style,
-              subtitleItem: { ...item, style: imported.style },
+              subtitleStyle: merged,
+              subtitleItem: { ...item, style: merged },
             });
           }
         })

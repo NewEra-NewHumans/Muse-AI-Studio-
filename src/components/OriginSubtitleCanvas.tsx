@@ -34,6 +34,8 @@ declare global {
         lang: string,
         adj: Record<string, unknown> | null
       ) => void;
+      prepare?: (style: Record<string, unknown>, lang: string, adj?: Record<string, unknown> | null) => Promise<unknown>;
+      prewarmCore?: (lang?: string) => Promise<unknown>;
     };
   }
 }
@@ -56,6 +58,11 @@ export function ensureOriginKernelLoaded(forceBaseUrl?: string): Promise<boolean
         window.__vnFontsMap = JSON.parse(bundle.fontsJson || '{}') as Record<string, unknown>;
       } catch {
         window.__vnFontsMap = {};
+      }
+      if (window.Advent?.prewarmCore) {
+        window.Advent.prewarmCore('vi')
+          .then(() => window.dispatchEvent(new Event('vn-advent-ready')))
+          .catch(() => {});
       }
       return Boolean(window.__vnBridge);
     })
@@ -169,7 +176,12 @@ export function renderSubtitleFrameOnCanvas(
 
   const itemStyle = (item?.style as Record<string, unknown>) || {};
   const propStyle = styleObj || {};
-  const rawStyle = (Object.keys(propStyle).length > 0 ? { ...itemStyle, ...propStyle } : itemStyle) as Record<string, unknown>;
+  const mergedStyle = (Object.keys(propStyle).length > 0 ? { ...itemStyle, ...propStyle } : itemStyle) as Record<string, unknown>;
+  const rawStyle = (
+    mergedStyle.raw && typeof mergedStyle.raw === 'object'
+      ? { ...(mergedStyle.raw as Record<string, unknown>), ...mergedStyle }
+      : mergedStyle
+  ) as Record<string, unknown>;
   const baseRawParams = ((rawStyle.raw_style_params as Record<string, unknown>) || rawStyle) as Record<string, unknown>;
   const cleanCustom = customText ? customText.trim() : '';
   const rawParams = cleanCustom
@@ -518,6 +530,227 @@ export function renderSubtitleFrameOnCanvas(
       return true;
     }
 
+    if (String(effectiveStyle.engine || '') === 'maria19') {
+      const ctx = canvas.getContext('2d');
+      if (ctx) {
+        const w = canvas.width;
+        const h = canvas.height;
+        ctx.clearRect(0, 0, w, h);
+        if (isStaticThumb) {
+          const bg = ctx.createLinearGradient(0, 0, 0, h);
+          bg.addColorStop(0, '#0f172a');
+          bg.addColorStop(0.55, '#1e1b2e');
+          bg.addColorStop(1, '#09090b');
+          ctx.fillStyle = bg;
+          ctx.fillRect(0, 0, w, h);
+        }
+
+        const fontAlias: Record<string, { fam: string; heavy?: boolean }> = {
+          Be: { fam: 'Be Vietnam Pro' },
+          BeBlack: { fam: 'Be Vietnam Pro', heavy: true },
+          MontBlack: { fam: 'Montserrat', heavy: true },
+          Lora: { fam: 'Lora' },
+          Anton: { fam: 'Anton', heavy: true },
+        };
+        const rawFontKey = String(effectiveStyle.font || effectiveStyle.font_family || 'Be');
+        const mappedFont = fontAlias[rawFontKey] || { fam: rawFontKey };
+        const fam = String(adjust?.fontFamily || mappedFont.fam || 'Be Vietnam Pro');
+        const infoStr = String(effectiveStyle.info || '');
+        const groupStr = String(effectiveStyle.group || '');
+
+        const sampleLines = Array.isArray(effectiveStyle.lines) ? (effectiveStyle.lines as string[]).slice(0, 2).join('\n') : '';
+        const rawText = cleanCustom || sampleLines || 'Mừng Chúa Giáng Sinh\nBình an cho mọi nhà';
+
+        const scaleMul = Math.max(0.4, Math.min(2.2, Number(adjust?.scalePercent ?? 100) / 100));
+        const fontSize = Math.round((w / 220) * 18.5 * scaleMul);
+        const lhMul = Math.max(0.7, Math.min(2.0, Number(adjust?.lineHeightPercent ?? 100) / 100));
+        const lineHeight = fontSize * 1.28 * lhMul;
+        const maxWrapW = w * (Math.max(40, Math.min(94, Number(adjust?.wrapWidthPercent ?? 84))) / 100);
+        const isBold = adjust?.bold !== false;
+        const isItalic = Boolean(adjust?.italic);
+        const weight = mappedFont.heavy ? '900' : isBold ? '700' : '500';
+
+        // Pick theme palette matching maria19 item description
+        let textCol = '#FFFFFF';
+        let hiCol = '#FACC15';
+        let strokeCol = '#09090B';
+        let glowCol = 'rgba(250, 204, 21, 0.55)';
+        let beamCol: string | null = null;
+        let plateCol: string | null = null;
+
+        if (code === 'S-1119' || infoStr.includes('冰蓝光')) {
+          textCol = '#F8FAFC';
+          hiCol = '#67E8F9';
+          strokeCol = '#4C1D95';
+          glowCol = 'rgba(139, 92, 246, 0.85)';
+          beamCol = '#38BDF8';
+        } else if (code === 'S-1120' || infoStr.includes('朱红边')) {
+          textCol = '#FFFBEB';
+          hiCol = '#FDE047';
+          strokeCol = '#B91C1C';
+          glowCol = 'rgba(245, 158, 11, 0.65)';
+        } else if (code === 'S-1118' || infoStr.includes('薄金光线')) {
+          textCol = '#FEF08A';
+          hiCol = '#FFFFFF';
+          strokeCol = '#9A3412';
+          glowCol = 'rgba(251, 191, 36, 0.8)';
+          beamCol = '#FDE047';
+        } else if (infoStr.includes('蓝色底板')) {
+          plateCol = '#1D4ED8';
+        } else if (infoStr.includes('红底')) {
+          plateCol = '#B91C1C';
+        } else if (infoStr.includes('青光')) {
+          strokeCol = '#0891B2';
+          glowCol = 'rgba(34, 211, 238, 0.75)';
+        }
+
+        const keepSkin = adjust?.keepOriginalSkin !== false;
+        if (!keepSkin) {
+          if (adjust?.color) textCol = String(adjust.color);
+          if (adjust?.highlightColor) hiCol = String(adjust.highlightColor);
+          if (adjust?.outlineColor) strokeCol = String(adjust.outlineColor);
+        }
+        const strokeOn = adjust?.outlineEnabled !== false;
+        const strokeW = Math.max(2, Number(adjust?.outlineWidth ?? 4) * (w / 360));
+
+        ctx.save();
+        ctx.font = `${isItalic ? 'italic ' : ''}${weight} ${fontSize}px "${fam}", sans-serif`;
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+
+        const wrapLine = (textStr: string): string[] => {
+          const words = textStr.trim().split(/\s+/).filter(Boolean);
+          if (words.length === 0) return [];
+          const out: string[] = [];
+          let cur = '';
+          for (const word of words) {
+            const next = cur ? `${cur} ${word}` : word;
+            if (ctx.measureText(next).width <= maxWrapW || !cur) {
+              cur = next;
+            } else {
+              out.push(cur);
+              cur = word;
+            }
+          }
+          if (cur) out.push(cur);
+          return out;
+        };
+
+        const lines = rawText.includes('\n')
+          ? rawText.split(/\r?\n/).flatMap(wrapLine).slice(0, 4)
+          : wrapLine(rawText).slice(0, 4);
+        if (lines.length === 0) lines.push('Mừng Chúa Giáng Sinh');
+
+        const offX = ((Number(adjust?.offsetXPercent ?? 0)) / 100) * w;
+        const offY = ((Number(adjust?.offsetYPercent ?? 0)) / 100) * h;
+        const anchorY = isStaticThumb ? h * 0.5 : h * 0.65;
+        const totalH = lines.length * lineHeight;
+        const startY = anchorY + offY - totalH / 2 + lineHeight * 0.5;
+
+        const allWords = lines.flatMap((ln) => ln.split(/\s+/).filter(Boolean));
+        const wordProg = isStaticThumb ? 0.45 : Math.min(1, Math.max(0, t) / Math.max(1.2, Math.min(2.6, durationSec * 0.85)));
+        const activeWordIdx = Math.min(allWords.length - 1, Math.floor(wordProg * allWords.length));
+
+        // Optional plate background
+        if (plateCol || adjust?.bgBox) {
+          const bgC = String(adjust?.bgColor || plateCol || '#1E3A8A');
+          const op = Math.max(0.1, Math.min(1, Number(adjust?.bgOpacity ?? 85) / 100));
+          const rad = Math.max(2, Number(adjust?.bgRadius ?? 10) * (w / 360));
+          const maxLineW = Math.max(...lines.map((l) => ctx.measureText(l).width));
+          const pw = Math.min(w * 0.92, maxLineW + fontSize * 1.2);
+          const ph = totalH + fontSize * 0.5;
+          ctx.save();
+          ctx.globalAlpha = op;
+          ctx.fillStyle = bgC;
+          ctx.beginPath();
+          ctx.roundRect(w * 0.5 + offX - pw / 2, anchorY + offY - ph / 2, pw, ph, rad);
+          ctx.fill();
+          ctx.restore();
+        }
+
+        // Draw animated beams (S-1119 dual cyan beams / S-1118 gold streak)
+        if (beamCol) {
+          const maxLineW = Math.max(...lines.map((l) => ctx.measureText(l).width));
+          const cx = w * 0.5 + offX;
+          const beamPulse = 0.65 + 0.35 * Math.sin((t || 1) * 3.2);
+          for (const side of [-1, 1]) {
+            const bx = cx + side * Math.min(w * 0.42, maxLineW * 0.52);
+            const by = anchorY + offY;
+            const beamH = totalH * 1.35;
+            const grad = ctx.createLinearGradient(bx, by - beamH / 2, bx, by + beamH / 2);
+            grad.addColorStop(0, 'rgba(255,255,255,0)');
+            grad.addColorStop(0.5, beamCol);
+            grad.addColorStop(1, 'rgba(255,255,255,0)');
+            ctx.save();
+            ctx.globalAlpha = 0.85 * beamPulse;
+            ctx.strokeStyle = grad;
+            ctx.lineWidth = Math.max(2, w * 0.008);
+            ctx.beginPath();
+            ctx.moveTo(bx, by - beamH / 2);
+            ctx.lineTo(bx, by + beamH / 2);
+            ctx.stroke();
+
+            const star = ctx.createRadialGradient(bx, by + side * beamH * 0.22, 0.5, bx, by + side * beamH * 0.22, fontSize * 0.85);
+            star.addColorStop(0, '#FFFFFF');
+            star.addColorStop(0.4, beamCol);
+            star.addColorStop(1, 'rgba(255,255,255,0)');
+            ctx.fillStyle = star;
+            ctx.beginPath();
+            ctx.arc(bx, by + side * beamH * 0.22, fontSize * 0.85, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.restore();
+          }
+        }
+
+        // Draw floating gold sparkles for particle-scan items
+        if (groupStr === '粒子扫描' || infoStr.includes('金箔') || infoStr.includes('星')) {
+          ctx.save();
+          for (let k = 0; k < 8; k++) {
+            const sx = w * (0.2 + ((k * 0.13 + (t || 1) * 0.07) % 0.6));
+            const sy = anchorY + offY + Math.sin(k * 2.1 + (t || 1) * 2.5) * (totalH * 0.55);
+            const sr = Math.max(1.5, w * 0.006);
+            ctx.fillStyle = k % 2 === 0 ? '#FDE047' : '#FFFFFF';
+            ctx.globalAlpha = 0.55 + 0.45 * Math.sin(k + (t || 1) * 4);
+            ctx.beginPath();
+            ctx.arc(sx, sy, sr, 0, Math.PI * 2);
+            ctx.fill();
+          }
+          ctx.restore();
+        }
+
+        let wordCounter = 0;
+        lines.forEach((lineStr, li) => {
+          const lineW = ctx.measureText(lineStr).width;
+          let x = w * 0.5 + offX - lineW / 2;
+          const y = startY + li * lineHeight;
+          const words = lineStr.split(/\s+/).filter(Boolean);
+          const spaceW = ctx.measureText(' ').width;
+          words.forEach((wd, wi) => {
+            const gIdx = wordCounter++;
+            const isActive = gIdx === activeWordIdx;
+            const bounceY = isActive ? -fontSize * 0.1 : 0;
+            const wdW = ctx.measureText(wd).width;
+            ctx.save();
+            ctx.shadowColor = glowCol;
+            ctx.shadowBlur = Math.max(6, fontSize * 0.45);
+            ctx.lineJoin = 'round';
+            if (strokeOn) {
+              ctx.strokeStyle = strokeCol;
+              ctx.lineWidth = strokeW;
+              ctx.strokeText(wd, x, y + bounceY);
+            }
+            ctx.fillStyle = isActive ? hiCol : textCol;
+            ctx.fillText(wd, x, y + bounceY);
+            ctx.restore();
+            x += wdW + (wi < words.length - 1 ? spaceW : 0);
+          });
+        });
+
+        ctx.restore();
+      }
+      return true;
+    }
+
     const isAdvent = String(effectiveStyle.engine || '') === 'advent-1' && Boolean(effectiveStyle.selection);
     const isOverlay =
       cat === '覆层' ||
@@ -529,6 +762,11 @@ export function renderSubtitleFrameOnCanvas(
 
     if (isAdvent && window.Advent?.draw) {
       const adventT = 0.8 + (Math.max(0, t) % 6.5);
+      if (window.Advent.prepare) {
+        window.Advent.prepare(effectiveStyle, 'vi', mergedAdj)
+          .then(() => window.dispatchEvent(new Event('vn-advent-ready')))
+          .catch(() => {});
+      }
       window.Advent.draw(canvas, effectiveStyle, adventT, 'vi', mergedAdj);
       return true;
     }
@@ -683,13 +921,14 @@ export function renderSubtitleCuesToPngs({
   const originX = width * 0.5;
   const originY = isTiled ? height * 0.5 : height * 0.68;
 
+  const targetFps = durationSec > 60 ? 3 : durationSec > 20 ? 4 : 5;
   const results: Array<{ dataUrl: string; durationSec: number }> = [];
   for (const cue of cues) {
     const chunkDur = Math.max(0.6, cue.endSec - cue.startSec);
     // For static tiled mode (without karaoke), 1 PNG per cue is sufficient;
-    // For dynamic/karaoke subtitles, sample animated frames at ~8fps so word highlight & bounce animate 1:1 with audio.
+    // For dynamic/karaoke subtitles, sample adaptive animated frames so word highlight & bounce animate 1:1 with audio without oversized payloads.
     const isStaticSingleFrame = isTiled && !tiledKaraoke;
-    const frameCount = isStaticSingleFrame ? 1 : Math.min(36, Math.max(6, Math.round(chunkDur * 8)));
+    const frameCount = isStaticSingleFrame ? 1 : Math.min(24, Math.max(5, Math.round(chunkDur * targetFps)));
     const sliceDur = chunkDur / frameCount;
 
     for (let f = 0; f < frameCount; f++) {
