@@ -1927,7 +1927,9 @@ app.post('/api/factory/save-to-folder', async (req, res) => {
     if (!url || !folderPath) return res.status(400).json({ error: '缺少文件路径或保存目录' });
     const srcPath = resolveMediaFile(String(url));
     if (!fs.existsSync(srcPath)) return res.status(404).json({ error: '源文件不存在' });
-    const targetDir = path.resolve(String(folderPath).trim());
+    const rawDir = String(folderPath).trim();
+    if (!rawDir || rawDir.includes('\0')) return res.status(400).json({ error: '无效的保存目录' });
+    const targetDir = path.resolve(rawDir);
     fs.mkdirSync(targetDir, { recursive: true });
     const safeName = String(filename || path.basename(srcPath)).replace(/[\\/:*?"<>|\r\n]+/g, '_').trim() || `export-${Date.now()}.mp4`;
     const destPath = path.join(targetDir, safeName);
@@ -2012,8 +2014,20 @@ app.post('/api/system/backup', (_req, res) => {
 app.post('/api/system/open-folder', async (req, res) => {
   try {
     const raw = String(req.body?.filePath || '').trim();
-    if (!raw) return res.status(400).json({ error: '缺少文件路径' });
-    const resolved = raw.startsWith('/media/') || raw.startsWith('/exports/') ? resolveMediaFile(raw) : path.resolve(raw);
+    if (!raw || raw.includes('\0') || raw.includes('"')) return res.status(400).json({ error: '缺少或非法的路径' });
+    let resolved: string;
+    if (raw.startsWith('/media/')) {
+      resolved = resolveMediaFile(raw);
+    } else if (raw.startsWith('/exports/')) {
+      const clean = raw.replace(/^\/?exports\//, '');
+      const baseResolved = path.resolve(EXPORT_DIR);
+      resolved = path.resolve(baseResolved, clean);
+      const rel = path.relative(baseResolved, resolved);
+      if (rel.startsWith('..') || path.isAbsolute(rel)) throw new Error('非法的路径访问');
+    } else {
+      resolved = path.resolve(raw);
+    }
+    if (resolved.includes('"') || resolved.includes('\0')) return res.status(400).json({ error: '非法路径字符' });
     const { execFile } = await import('node:child_process');
     if (process.platform === 'win32') {
       if (fs.existsSync(resolved) && fs.statSync(resolved).isFile()) {

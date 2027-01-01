@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { registerAssetFile } from './assets.ts';
 import { getSetting, MEDIA_DIR, setSetting, sqlite, SUBTITLE_CACHE_DIR } from './db.ts';
-import { assertPublicHostname } from './security.ts';
+import { assertPublicHostname, assertPublicUrlWithDns } from './security.ts';
 
 const HEADERS = {
   'User-Agent': 'vn-sub-cli/4.5',
@@ -149,6 +149,7 @@ export async function connectSubtitleCloud(rawUrl: string, append = false): Prom
 
   const newEntries: CloudLibraryEntry[] = [];
   for (const baseUrl of baseUrls) {
+    await assertPublicUrlWithDns(baseUrl);
     const testUrl = `${baseUrl}/api/v1/items?limit=1`;
     let resp: Response;
     try {

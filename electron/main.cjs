@@ -601,11 +601,11 @@ app.whenReady().then(async () => {
   autoUpdater.on('error', (err) => sendUpdateStatus({ status: 'error', message: err?.message || '检查更新失败' }));
 
   ipcMain.handle('muse:open-external', async (_event, targetUrl) => {
-    if (typeof targetUrl === 'string' && (targetUrl.startsWith('https://') || targetUrl.startsWith('http://'))) {
+    if (typeof targetUrl === 'string' && targetUrl.startsWith('https://')) {
       await shell.openExternal(targetUrl);
       return { ok: true };
     }
-    return { ok: false, message: '无效链接' };
+    return { ok: false, message: '仅允许打开 HTTPS 安全链接' };
   });
   ipcMain.handle('muse:check-update', async () => {
     if (!app.isPackaged) {
