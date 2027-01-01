@@ -1,6 +1,6 @@
 {
   "name": "muse-ai-studio",
-  "version": "1.1.11",
+  "version": "1.1.12",
   "private": true,
   "main": "electron/main.cjs",
   "type": "module",
@@ -48,7 +48,7 @@
   },
   "build": {
     "appId": "com.museaistudio.desktop",
-    "productName": "Muse AI Studio",
+    "productName": "VideoMaster Pro",
     "icon": "build/icon.ico",
     "asar": false,
     "directories": {

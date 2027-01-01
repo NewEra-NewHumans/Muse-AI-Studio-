@@ -1,17 +1,15 @@
 import {
   Activity,
   Factory,
+  Film,
   FolderOpen,
   Globe,
   HardDrive,
-  Home,
   Settings,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { api } from './api';
 import { LANG_OPTIONS, useT, type AppLang, type I18nKey } from './i18n';
-import { HomeView } from './components/HomeView';
-import { SendToFactoryModal } from './components/SendToFactoryModal';
 import {
   AssetsLibraryView,
   SettingsView,
@@ -21,8 +19,7 @@ import { VideoFactoryView } from './components/VideoFactoryView';
 import { useMuseStore, type NavTab } from './store/useMuseStore';
 import type { HealthInfo } from './types';
 
-const NAV_ITEMS: Array<{ id: NavTab; key: I18nKey; icon: typeof Home }> = [
-  { id: 'home', key: 'nav_home', icon: Home },
+const NAV_ITEMS: Array<{ id: NavTab; key: I18nKey; icon: typeof Factory }> = [
   { id: 'factory', key: 'nav_factory', icon: Factory },
   { id: 'assets', key: 'nav_assets', icon: FolderOpen },
   { id: 'tasks', key: 'nav_tasks', icon: Activity },
@@ -44,6 +41,26 @@ export function App() {
     downloadUrl?: string;
   } | null>(null);
   const [updateModalOpen, setUpdateModalOpen] = useState(false);
+  const [splashPct, setSplashPct] = useState(14);
+  const [splashDone, setSplashDone] = useState(false);
+
+  useEffect(() => {
+    const start = performance.now();
+    const totalMs = 1350;
+    let raf = 0;
+    const step = (now: number) => {
+      const p = Math.min(1, (now - start) / totalMs);
+      const eased = 14 + Math.round(86 * (1 - Math.pow(1 - p, 2)));
+      setSplashPct(eased);
+      if (p < 1) {
+        raf = requestAnimationFrame(step);
+      } else {
+        setTimeout(() => setSplashDone(true), 180);
+      }
+    };
+    raf = requestAnimationFrame(step);
+    return () => cancelAnimationFrame(raf);
+  }, []);
 
   const compareSemver = (a: string, b: string) => {
     const pa = a.replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
@@ -122,12 +139,12 @@ export function App() {
       <header className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-zinc-800 bg-zinc-950/95 px-3 backdrop-blur">
         <div className="flex items-center gap-3 overflow-x-auto">
           <div className="flex items-center gap-1.5 shrink-0 pr-1">
-            <img
-              src="/favicon.png"
-              alt="Muse AI Studio"
-              className="h-5 w-5 rounded border border-violet-500/30 object-cover"
-            />
-            <span className="text-xs font-bold tracking-tight text-zinc-100">Muse AI Studio</span>
+            <div className="flex h-5 w-5 items-center justify-center rounded-md bg-gradient-to-br from-cyan-400 via-indigo-500 to-fuchsia-500 shadow-sm">
+              <Film className="h-3 w-3 text-white" />
+            </div>
+            <span className="text-xs font-bold tracking-tight bg-gradient-to-r from-white via-cyan-200 to-amber-300 bg-clip-text text-transparent">
+              VideoMaster Pro
+            </span>
           </div>
 
           <nav className="flex items-center gap-0.5">
@@ -177,9 +194,6 @@ export function App() {
           <span className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-1">
             <span className={`h-2 w-2 rounded-full ${health?.ok ? 'bg-emerald-400' : 'bg-rose-400'}`} />
             {health?.ffmpeg.available ? t('ffmpeg_ready') : t('ffmpeg_err')}
-          </span>
-          <span className="rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-1">
-            {t('providers')} {health?.providers.ready ?? 0}/{health?.providers.total ?? 0}
           </span>
           <span className="rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-1">
             {t('running_tasks')} {health?.runningTasks ?? 0}
@@ -240,13 +254,63 @@ export function App() {
 
       {/* Main Content */}
       <main className="relative flex-1 overflow-hidden">
-        {activeTab === 'home' && <HomeView />}
-        {activeTab === 'factory' && <VideoFactoryView />}
+        {(activeTab === 'factory' || activeTab === 'home') && <VideoFactoryView />}
         {activeTab === 'assets' && <AssetsLibraryView />}
         {activeTab === 'tasks' && <TaskCenterView />}
         {activeTab === 'settings' && <SettingsView />}
 
-        <SendToFactoryModal />
+        {/* Boot Splash Animation */}
+        {!splashDone && (
+          <div className="fixed inset-0 z-[70] flex items-center justify-center bg-[radial-gradient(circle_at_30%_20%,#0b1938,#09090b_70%)] backdrop-blur-md transition-opacity duration-300">
+            <div className="w-full max-w-[480px] mx-4 rounded-3xl border border-cyan-500/25 bg-gradient-to-br from-slate-900/95 via-zinc-950/95 to-indigo-950/90 p-7 shadow-2xl">
+              <div className="flex items-center gap-4">
+                <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-cyan-400 via-indigo-500 to-fuchsia-500 shadow-lg shadow-cyan-500/25">
+                  <Film className="h-7 w-7 text-white" />
+                </div>
+                <div>
+                  <div className="flex items-center gap-2.5">
+                    <span className="text-2xl font-extrabold tracking-tight bg-gradient-to-r from-white via-cyan-200 to-amber-300 bg-clip-text text-transparent">
+                      VideoMaster Pro
+                    </span>
+                    <span className="rounded-full border border-amber-400/40 bg-amber-500/15 px-2 py-0.5 font-mono text-[11px] font-semibold text-amber-300">
+                      v{health?.version ?? '1.1.11'}
+                    </span>
+                  </div>
+                  <p className="mt-1 text-xs text-zinc-400">
+                    视频创作 · 更简单 · 更精彩
+                  </p>
+                </div>
+              </div>
+
+              <div className="mt-5 flex flex-wrap gap-1.5 text-[11px]">
+                <span className="rounded-full border border-white/10 bg-white/5 px-2.5 py-1 text-cyan-200">☁️ 云端字幕库</span>
+                <span className="rounded-full border border-white/10 bg-white/5 px-2.5 py-1 text-purple-200">✨ 动态特效</span>
+                <span className="rounded-full border border-white/10 bg-white/5 px-2.5 py-1 text-sky-200">🖼️ 精美边框</span>
+                <span className="rounded-full border border-white/10 bg-white/5 px-2.5 py-1 text-pink-200">🎆 粒子动画</span>
+                <span className="rounded-full border border-white/10 bg-white/5 px-2.5 py-1 text-amber-200">🎞️ 批量剪辑 · 4K 导出</span>
+              </div>
+
+              <div className="mt-6 space-y-2">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="text-zinc-300">
+                    {splashPct < 55 ? '正在初始化本地字幕与 FFmpeg 引擎...' : splashPct < 90 ? '正在渲染工作区界面...' : '准备就绪，即将进入视频工厂'}
+                  </span>
+                  <span className="font-mono font-bold text-amber-300">{splashPct}%</span>
+                </div>
+                <div className="h-2 w-full overflow-hidden rounded-full bg-zinc-800/90">
+                  <div
+                    className="h-full rounded-full bg-gradient-to-r from-cyan-400 via-indigo-400 to-amber-400 transition-all duration-100"
+                    style={{ width: `${splashPct}%` }}
+                  />
+                </div>
+                <div className="flex justify-between text-[10px] text-zinc-500">
+                  <span>正在并行预加载组件与工作区</span>
+                  <span>Desktop Studio</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
 
         {updateModalOpen && updateInfo?.version && (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">

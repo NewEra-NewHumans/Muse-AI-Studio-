@@ -51,11 +51,19 @@ function escapeHtml(str) {
 
 function buildLoadingHtml(title, subtitle) {
   return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><style>
-    body{margin:0;height:100vh;display:flex;align-items:center;justify-content:center;background:#09090b;color:#f4f4f5;font-family:system-ui,-apple-system,sans-serif;}
-    .card{width:420px;padding:28px;border-radius:20px;background:linear-gradient(135deg,#0d1f1d,#11131a,#231f12);border:1px solid #27272a;box-shadow:0 24px 64px rgba(0,0,0,.6);}
-    h1{margin:0 0 8px;font-size:22px;background:linear-gradient(90deg,#fff,#6ee7b7);-webkit-background-clip:text;-webkit-text-fill-color:transparent;}
-    p{margin:0;font-size:13px;color:#a1a1aa;line-height:1.5;word-break:break-all;}
-  </style></head><body><div class="card"><h1>${escapeHtml(title)}</h1><p>${escapeHtml(subtitle)}</p></div></body></html>`;
+    body{margin:0;height:100vh;display:flex;align-items:center;justify-content:center;background:radial-gradient(circle at 30% 20%,#0b1938,#09090b 65%);color:#f4f4f5;font-family:system-ui,-apple-system,sans-serif;}
+    .card{width:460px;padding:28px;border-radius:22px;background:linear-gradient(145deg,#0f172a,#11131a,#1e1b2e);border:1px solid rgba(56,189,248,.22);box-shadow:0 24px 64px rgba(0,0,0,.75);}
+    .top{display:flex;align-items:center;gap:14px;margin-bottom:14px;}
+    .logo{width:54px;height:54px;border-radius:14px;background:linear-gradient(135deg,#06b6d4,#6366f1,#ec4899);display:flex;align-items:center;justify-content:center;box-shadow:0 8px 24px rgba(56,189,248,.35);}
+    h1{margin:0;font-size:22px;font-weight:800;background:linear-gradient(90deg,#ffffff,#67e8f9,#c084fc);-webkit-background-clip:text;-webkit-text-fill-color:transparent;}
+    .sub{margin:4px 0 0;font-size:12px;color:#94a3b8;}
+    .pills{display:flex;flex-wrap:wrap;gap:6px;margin:14px 0 18px;}
+    .pill{font-size:11px;padding:4px 10px;border-radius:999px;background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.08);color:#cbd5e1;}
+    .bar-wrap{height:6px;border-radius:999px;background:#1e293b;overflow:hidden;margin-bottom:10px;}
+    .bar{height:100%;width:68%;border-radius:999px;background:linear-gradient(90deg,#38bdf8,#a855f7,#f59e0b);animation:pulse 1.6s ease-in-out infinite;}
+    @keyframes pulse{0%{width:25%}50%{width:78%}100%{width:25%}}
+    p.msg{margin:0;font-size:12px;color:#a1a1aa;line-height:1.5;word-break:break-all;}
+  </style></head><body><div class="card"><div class="top"><div class="logo"><svg width="28" height="28" viewBox="0 0 24 24" fill="white"><polygon points="8,5 19,12 8,19"/></svg></div><div><h1>${escapeHtml(title)}</h1><div class="sub">云端字幕库 · 动态特效 · 精美边框 · 粒子动画 · 批量剪辑 · 4K 导出</div></div></div><div class="pills"><span class="pill">⚡ 极速直通渲染</span><span class="pill">🎨 云端字幕 &amp; 粒子</span><span class="pill">🎞️ 批量 Reels 剪辑</span></div><div class="bar-wrap"><div class="bar"></div></div><p class="msg">${escapeHtml(subtitle)}</p></div></body></html>`;
 }
 
 function startBackendServer(port) {
@@ -121,7 +129,7 @@ function createWindow() {
     backgroundColor: '#09090b',
     autoHideMenuBar: true,
     icon: fs.existsSync(iconPath) ? iconPath : undefined,
-    title: 'Muse AI Studio · 双核心 AI 内容生产平台',
+    title: 'VideoMaster Pro',
     webPreferences: {
       nodeIntegration: false,
       contextIsolation: true,
@@ -148,7 +156,7 @@ function createWindow() {
 
   mainWindow.loadURL(
     'data:text/html;charset=utf-8,' +
-      encodeURIComponent(buildLoadingHtml('Muse AI Studio 正在启动...', '正在初始化本地 SQLite 数据库与 FFmpeg 引擎，请稍候'))
+      encodeURIComponent(buildLoadingHtml('VideoMaster Pro', '正在初始化本地 SQLite 数据库与 FFmpeg 引擎，请稍候...'))
   );
   mainWindow.on('closed', () => {
     mainWindow = null;

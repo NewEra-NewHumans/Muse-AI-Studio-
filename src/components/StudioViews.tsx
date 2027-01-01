@@ -732,9 +732,6 @@ export function TaskCenterView() {
 export function SettingsView() {
   const { showToast, lang, setLang } = useMuseStore();
   const { t } = useT();
-  const [providers, setProviders] = useState<ModelProvider[]>([]);
-  const [agentCfg, setAgentCfg] = useState<AgentConfig | null>(null);
-  const [testResult, setTestResult] = useState<string | null>(null);
   const [exportDirSetting, setExportDirSetting] = useState<string>(() => {
     try {
       return localStorage.getItem('muse_export_dir') || '';
@@ -750,11 +747,6 @@ export function SettingsView() {
       return true;
     }
   });
-
-  useEffect(() => {
-    api.listProviders().then(setProviders).catch(() => {});
-    api.getAgentConfig().then(setAgentCfg).catch(() => {});
-  }, []);
 
   return (
     <div className="h-full overflow-y-auto bg-zinc-950 p-6">
@@ -871,103 +863,6 @@ export function SettingsView() {
             >
               恢复默认下载
             </button>
-          </div>
-        </div>
-
-        {/* AI Agent Config */}
-        {agentCfg && (
-          <div className="rounded-2xl border border-zinc-800 bg-zinc-900/60 p-5 space-y-3">
-            <h3 className="text-sm font-semibold text-zinc-100">AI Agent 大模型配置（Claude / Codex / OpenAI 兼容 / 本地编排）</h3>
-            <div className="grid gap-3 sm:grid-cols-2">
-              <select
-                value={agentCfg.activeProvider}
-                onChange={(e) => setAgentCfg({ ...agentCfg, activeProvider: e.target.value as AgentConfig['activeProvider'] })}
-                className="rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2"
-              >
-                <option value="local-planner">本地智能编排引擎（免 Key）</option>
-                <option value="openai">OpenAI 兼容接口</option>
-                <option value="anthropic">Claude (Anthropic)</option>
-                <option value="codex">Codex 兼容接口</option>
-              </select>
-              <input
-                value={agentCfg.model}
-                onChange={(e) => setAgentCfg({ ...agentCfg, model: e.target.value })}
-                placeholder="模型名称"
-                className="rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2"
-              />
-              <input
-                value={agentCfg.baseUrl}
-                onChange={(e) => setAgentCfg({ ...agentCfg, baseUrl: e.target.value })}
-                placeholder="Base URL"
-                className="rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2"
-              />
-              <input
-                type="password"
-                value={agentCfg.apiKey}
-                onChange={(e) => setAgentCfg({ ...agentCfg, apiKey: e.target.value })}
-                placeholder="API Key"
-                className="rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2"
-              />
-            </div>
-            <div className="flex items-center gap-3">
-              <button
-                type="button"
-                onClick={async () => {
-                  await api.saveAgentConfig(agentCfg);
-                  showToast('已保存 Agent 配置');
-                }}
-                className="rounded-xl bg-violet-600 px-4 py-2 font-semibold text-white"
-              >
-                保存配置
-              </button>
-              <button
-                type="button"
-                onClick={async () => {
-                  const res = await api.testAgent(agentCfg);
-                  setTestResult(res.message);
-                }}
-                className="rounded-xl border border-zinc-700 px-4 py-2 hover:bg-zinc-800"
-              >
-                测试连接
-              </button>
-              {testResult && <span className="text-emerald-400">{testResult}</span>}
-            </div>
-          </div>
-        )}
-
-        {/* Model Providers */}
-        <div className="rounded-2xl border border-zinc-800 bg-zinc-900/60 p-5 space-y-3">
-          <h3 className="text-sm font-semibold text-zinc-100">各能力独立接口配置</h3>
-          <div className="space-y-2.5">
-            {providers.map((p) => (
-              <div key={p.id} className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-zinc-800 bg-zinc-950 p-3">
-                <div>
-                  <div className="font-medium text-zinc-100">{p.name}</div>
-                  <div className="text-[11px] text-zinc-500">
-                    能力：{p.capability} · 模型：{p.model_name} · 状态：{p.status === 'ready' ? '已就绪' : '待配置'}
-                  </div>
-                </div>
-                <div className="flex items-center gap-2">
-                  <input
-                    defaultValue={p.base_url}
-                    onBlur={(e) => api.updateProvider(p.id, { base_url: e.target.value })}
-                    placeholder="Base URL"
-                    className="w-48 rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1 text-[11px]"
-                  />
-                  <input
-                    type="password"
-                    defaultValue={p.api_key_masked}
-                    onBlur={(e) => {
-                      if (e.target.value && !e.target.value.includes('****')) {
-                        api.updateProvider(p.id, { apiKey: e.target.value }).then(() => showToast(`已更新 ${p.name} 密钥`));
-                      }
-                    }}
-                    placeholder="API Key"
-                    className="w-36 rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1 text-[11px]"
-                  />
-                </div>
-              </div>
-            ))}
           </div>
         </div>
       </div>

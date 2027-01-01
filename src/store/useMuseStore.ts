@@ -138,7 +138,7 @@ function scheduleAutoSave(saveFn: () => Promise<void>) {
 }
 
 export const useMuseStore = create<MuseState>((set, get) => ({
-  activeTab: 'home',
+  activeTab: 'factory',
   lang: (() => {
     try {
       const v = localStorage.getItem('muse_app_lang');
