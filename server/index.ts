@@ -1835,13 +1835,14 @@ app.post('/api/factory/compose-edition', async (req, res) => {
       if (anim && typeof anim.url === 'string' && anim.url.startsWith('/media/')) {
         const ax = Math.max(0.05, Math.min(0.95, Number(anim.x ?? 50) / 100));
         const ay = Math.max(0.05, Math.min(0.95, Number(anim.y ?? 34) / 100));
-        const ascale = Math.max(0.08, Math.min(2.5, 0.26 * (Number(anim.scale ?? 100) / 100)));
+        const ascale = Math.max(0.08, Math.min(2.5, 0.46 * (Number(anim.scale ?? 100) / 100)));
         overlays.push({
           filePath: resolveMediaFile(anim.url),
           opacity: 1,
           x: ax,
           y: ay,
           scale: ascale,
+          scaleRelativeToWidth: true,
           motion: anim.motion,
         });
       }

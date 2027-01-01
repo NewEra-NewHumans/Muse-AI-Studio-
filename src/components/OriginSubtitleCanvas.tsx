@@ -76,25 +76,53 @@ export function normalizeAdjustForKernel(
   cleanCustom: string
 ): Record<string, unknown> | null {
   if (!adjust && !cleanCustom) return null;
-  const out: Record<string, unknown> = { ...(adjust || {}) };
+  const out: Record<string, unknown> = {};
+  let hasStyleOverride = false;
   if (adjust) {
     const keepSkin = adjust.keepOriginalSkin !== false;
-    if (adjust.fontFamily) out.font = String(adjust.fontFamily);
-    if (adjust.scalePercent !== undefined) out.scale = Number(adjust.scalePercent) / 100;
-    if (adjust.offsetXPercent !== undefined) out.dx = Number(adjust.offsetXPercent);
-    if (adjust.offsetYPercent !== undefined) out.dy = Number(adjust.offsetYPercent);
-    if (adjust.bold !== undefined) out.bold = Boolean(adjust.bold);
-    if (adjust.italic !== undefined) out.italic = Boolean(adjust.italic);
-    if (adjust.wrapWidthPercent !== undefined) out.wrap_w = Number(adjust.wrapWidthPercent);
-    if (adjust.textAlign) out.align = String(adjust.textAlign);
+    if (adjust.fontFamily) {
+      out.font = String(adjust.fontFamily);
+      hasStyleOverride = true;
+    }
+    if (adjust.scalePercent !== undefined) {
+      out.scale = Number(adjust.scalePercent) / 100;
+      hasStyleOverride = true;
+    }
+    if (adjust.offsetXPercent !== undefined) {
+      out.dx = Number(adjust.offsetXPercent);
+      hasStyleOverride = true;
+    }
+    if (adjust.offsetYPercent !== undefined) {
+      out.dy = Number(adjust.offsetYPercent);
+      hasStyleOverride = true;
+    }
+    if (adjust.bold !== undefined) {
+      out.bold = Boolean(adjust.bold);
+      hasStyleOverride = true;
+    }
+    if (adjust.italic !== undefined) {
+      out.italic = Boolean(adjust.italic);
+      hasStyleOverride = true;
+    }
+    if (adjust.wrapWidthPercent !== undefined) {
+      out.wrap_w = Number(adjust.wrapWidthPercent);
+      hasStyleOverride = true;
+    }
+    if (adjust.textAlign) {
+      out.align = String(adjust.textAlign);
+      hasStyleOverride = true;
+    }
     if (adjust.maxWordsPerLine !== undefined && Number(adjust.maxWordsPerLine) > 0) {
       out.max_words = Number(adjust.maxWordsPerLine);
+      hasStyleOverride = true;
     }
     if (adjust.maxWordsPerScreen !== undefined && Number(adjust.maxWordsPerScreen) > 0) {
       out.max_words_per_segment = Number(adjust.maxWordsPerScreen);
+      hasStyleOverride = true;
     }
     if (adjust.balancedTwoLine !== undefined) {
       out.balanced_two_line_wrap = Boolean(adjust.balancedTwoLine);
+      hasStyleOverride = true;
     }
     if (!keepSkin) {
       if (adjust.color) out.tc = String(adjust.color);
@@ -102,15 +130,18 @@ export function normalizeAdjustForKernel(
       if (adjust.outlineEnabled !== undefined) out.stroke_on = Boolean(adjust.outlineEnabled);
       if (adjust.outlineColor) out.sc = String(adjust.outlineColor);
       if (adjust.outlineWidth !== undefined) out.sw = Number(adjust.outlineWidth);
+      hasStyleOverride = true;
     }
-    out.hasChanges = true;
+    if (hasStyleOverride) {
+      out.hasChanges = true;
+    }
   }
   if (cleanCustom) {
     out.customText = cleanCustom;
     out.previewText = cleanCustom;
     out.text = cleanCustom;
   }
-  return out;
+  return Object.keys(out).length > 0 ? out : null;
 }
 
 export function renderSubtitleFrameOnCanvas(
@@ -120,6 +151,7 @@ export function renderSubtitleFrameOnCanvas(
     styleObj,
     customText,
     timeSec = 1.2,
+    durationSec = 15,
     isStaticThumb = false,
     adjust = null,
   }: {
@@ -127,6 +159,7 @@ export function renderSubtitleFrameOnCanvas(
     styleObj?: Record<string, unknown> | null;
     customText?: string;
     timeSec?: number;
+    durationSec?: number;
     isStaticThumb?: boolean;
     adjust?: Record<string, unknown> | null;
   }
@@ -134,7 +167,9 @@ export function renderSubtitleFrameOnCanvas(
   const bridge = window.__vnBridge;
   if (!canvas || !bridge) return false;
 
-  const rawStyle = ((item?.style as Record<string, unknown>) || styleObj || {}) as Record<string, unknown>;
+  const itemStyle = (item?.style as Record<string, unknown>) || {};
+  const propStyle = styleObj || {};
+  const rawStyle = (Object.keys(propStyle).length > 0 ? { ...itemStyle, ...propStyle } : itemStyle) as Record<string, unknown>;
   const baseRawParams = ((rawStyle.raw_style_params as Record<string, unknown>) || rawStyle) as Record<string, unknown>;
   const cleanCustom = customText ? customText.trim() : '';
   const rawParams = cleanCustom
@@ -163,7 +198,216 @@ export function renderSubtitleFrameOnCanvas(
   try {
     const cat = String(item?.category || '');
     const code = String(item?.id || '');
-    const isLocalGlowFlow = code === 'S-1115' || effectiveStyle.localEffect === 'black_white_glow_flow';
+    const isTiledPrayer =
+      code === 'LOCAL-02' ||
+      code === 'LOCAL-03' ||
+      effectiveStyle.localEffect === 'reels_tiled_prayer' ||
+      Boolean(effectiveStyle.tiledFullScreen) ||
+      Boolean(adjust?.tiledFullScreen);
+
+    if (isTiledPrayer) {
+      const ctx = canvas.getContext('2d');
+      if (ctx) {
+        const w = canvas.width;
+        const h = canvas.height;
+        ctx.clearRect(0, 0, w, h);
+
+        const titleStyleKind = String(adjust?.tiledTitleStyle ?? effectiveStyle.tiledTitleStyle ?? (code === 'S-1117' ? 'gold3d' : 'pill'));
+        if (isStaticThumb) {
+          const bg = ctx.createLinearGradient(0, 0, 0, h);
+          if (titleStyleKind === 'gold3d') {
+            bg.addColorStop(0, '#0a1f5c');
+            bg.addColorStop(0.5, '#12388c');
+            bg.addColorStop(1, '#081742');
+          } else {
+            bg.addColorStop(0, '#1f1d28');
+            bg.addColorStop(0.5, '#3b2928');
+            bg.addColorStop(1, '#1a1a22');
+          }
+          ctx.fillStyle = bg;
+          ctx.fillRect(0, 0, w, h);
+        }
+
+        const fam = String(
+          adjust?.fontFamily || (effectiveStyle.typography as Record<string, unknown>)?.font_family || effectiveStyle.font_family || 'Be Vietnam Pro'
+        );
+        const titleRaw = String(adjust?.tiledTitle !== undefined ? adjust.tiledTitle : effectiveStyle.tiledTitle ?? '').trim();
+        let bodyTopY = h * 0.14;
+
+        // 1. Optional Top Title Banner
+        if (titleRaw) {
+          const titleLines = titleRaw.split(/\r?\n/).map((s) => s.trim()).filter(Boolean).slice(0, 2);
+          const titleFsBase = Math.round(w * (titleLines.length > 1 ? 0.068 : 0.066));
+          ctx.save();
+          ctx.font = `800 ${titleFsBase}px "${fam}", "Arial Black", sans-serif`;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+
+          if (titleStyleKind === 'gold3d') {
+            const lineGap = titleFsBase * 1.15;
+            const startTy = h * 0.105;
+            titleLines.forEach((tl, idx) => {
+              const ty = startTy + idx * lineGap;
+              ctx.lineJoin = 'round';
+              ctx.strokeStyle = '#09090b';
+              ctx.lineWidth = Math.max(4, titleFsBase * 0.22);
+              ctx.strokeText(tl, w * 0.5, ty);
+              const grad = ctx.createLinearGradient(0, ty - titleFsBase * 0.5, 0, ty + titleFsBase * 0.5);
+              grad.addColorStop(0, '#FEF08A');
+              grad.addColorStop(0.55, '#FACC15');
+              grad.addColorStop(1, '#D97706');
+              ctx.fillStyle = grad;
+              ctx.fillText(tl, w * 0.5, ty);
+            });
+            bodyTopY = startTy + titleLines.length * lineGap + h * 0.025;
+          } else {
+            const tl = titleLines.join(' ');
+            const padX = w * 0.055;
+            const pillW = Math.min(w * 0.9, ctx.measureText(tl).width + padX * 2);
+            const pillH = Math.max(titleFsBase * 1.75, h * 0.068);
+            const pillX = (w - pillW) / 2;
+            const pillY = h * 0.095;
+            const rad = pillH * 0.42;
+            const pillFill = String(adjust?.tiledTitleBgColor || effectiveStyle.tiledTitleBgColor || '#165B25');
+            const pillBorder = String(adjust?.tiledTitleBorderColor || effectiveStyle.tiledTitleBorderColor || '#FACC15');
+            ctx.beginPath();
+            ctx.roundRect(pillX, pillY, pillW, pillH, rad);
+            ctx.fillStyle = pillFill;
+            ctx.fill();
+            ctx.lineWidth = Math.max(2, w * 0.008);
+            ctx.strokeStyle = pillBorder;
+            ctx.stroke();
+
+            ctx.fillStyle = '#FFFFFF';
+            ctx.fillText(tl, w * 0.5, pillY + pillH * 0.52, pillW - padX * 0.8);
+            bodyTopY = pillY + pillH + h * 0.03;
+          }
+          ctx.restore();
+        }
+
+        // 2. Full-Screen Tiled Body Text (Auto-fit font size for 10-22 lines)
+        const rawBody =
+          cleanCustom ||
+          String(
+            effectiveStyle.sample_text ||
+              'Panginoon Ama sa Langit, hipuin Mo po ang bawat bahagi ng aking katawan at pagalingin ang anumang bahaging may iniindang sakit.'
+          );
+        const bodyBottomY = h * 0.86;
+        const availH = Math.max(h * 0.35, bodyBottomY - bodyTopY);
+        const maxWrapW = w * (Math.max(52, Math.min(92, Number(adjust?.wrapWidthPercent ?? 86))) / 100);
+        const userScale = Math.max(0.55, Math.min(1.8, Number(adjust?.scalePercent ?? 100) / 100));
+        const lhMul = Math.max(0.85, Math.min(1.6, Number(adjust?.lineHeightPercent ?? 100) / 100));
+        const isBold = adjust?.bold !== false;
+        const isItalic = Boolean(adjust?.italic);
+        const align = (adjust?.textAlign as CanvasTextAlign) || 'center';
+
+        const wrapBody = (fs: number): string[] => {
+          ctx.font = `${isItalic ? 'italic ' : ''}${isBold ? '700' : '500'} ${fs}px "${fam}", sans-serif`;
+          const out: string[] = [];
+          for (const para of rawBody.split(/\r?\n/)) {
+            const words = para.trim().split(/\s+/).filter(Boolean);
+            if (words.length === 0) continue;
+            let cur = '';
+            for (const word of words) {
+              const next = cur ? `${cur} ${word}` : word;
+              if (ctx.measureText(next).width <= maxWrapW || !cur) {
+                cur = next;
+              } else {
+                out.push(cur);
+                cur = word;
+              }
+            }
+            if (cur) out.push(cur);
+          }
+          return out;
+        };
+
+        let fs = Math.round(w * 0.044 * userScale);
+        let lines = wrapBody(fs);
+        const minFs = Math.max(9, Math.round(w * 0.023));
+        while (fs > minFs && lines.length * fs * 1.28 * lhMul > availH) {
+          fs -= 1;
+          lines = wrapBody(fs);
+        }
+
+        const lineH = fs * 1.28 * lhMul;
+        const totalBlockH = lines.length * lineH;
+        const offX = ((Number(adjust?.offsetXPercent ?? 0)) / 100) * w;
+        const offY = ((Number(adjust?.offsetYPercent ?? 0)) / 100) * h;
+        const startY = bodyTopY + Math.max(0, (availH - totalBlockH) * 0.42) + offY;
+
+        const useLineBg =
+          adjust?.tiledLineBg !== undefined
+            ? Boolean(adjust.tiledLineBg)
+            : adjust?.bgBox !== undefined
+              ? Boolean(adjust.bgBox)
+              : Boolean(effectiveStyle.tiledLineBg);
+        const boxColor = String(adjust?.bgColor || effectiveStyle.bgColor || '#4A192C');
+        const boxOpacity = Math.max(0.1, Math.min(1, Number(adjust?.bgOpacity ?? effectiveStyle.bgOpacity ?? 88) / 100));
+        const boxRadius = Math.max(2, Number(adjust?.bgRadius ?? effectiveStyle.bgRadius ?? 8) * (w / 360));
+        const textCol = String(adjust?.color || (effectiveStyle.colors as Record<string, unknown>)?.text || '#FFFFFF');
+        const hiCol = String(adjust?.highlightColor || (effectiveStyle.colors as Record<string, unknown>)?.highlight || '#FDE047');
+        const strokeOn = adjust?.outlineEnabled !== false;
+        const strokeCol = String(adjust?.outlineColor || (effectiveStyle.colors as Record<string, unknown>)?.outline || '#000000');
+        const strokeW = Math.max(1.5, Number(adjust?.outlineWidth ?? (effectiveStyle.colors as Record<string, unknown>)?.outline_width_px ?? 3) * (w / 360));
+
+        const useKaraoke = Boolean(adjust?.tiledKaraoke ?? effectiveStyle.tiledKaraoke);
+        const activeLineIdx =
+          useKaraoke && lines.length > 0 && durationSec > 0
+            ? Math.min(lines.length - 1, Math.max(0, Math.floor((Math.max(0, t) / durationSec) * lines.length)))
+            : -1;
+
+        ctx.save();
+        ctx.font = `${isItalic ? 'italic ' : ''}${isBold ? '700' : '500'} ${fs}px "${fam}", sans-serif`;
+        ctx.textBaseline = 'middle';
+        ctx.textAlign = align;
+        const anchorX =
+          align === 'left'
+            ? (w - maxWrapW) / 2 + offX
+            : align === 'right'
+              ? (w + maxWrapW) / 2 + offX
+              : w * 0.5 + offX;
+
+        if (useLineBg) {
+          ctx.save();
+          ctx.globalAlpha = boxOpacity;
+          ctx.fillStyle = boxColor;
+          lines.forEach((lineStr, idx) => {
+            const tw = ctx.measureText(lineStr).width;
+            const padX = fs * 0.65;
+            const rectW = Math.min(w * 0.94, tw + padX * 2);
+            const rectH = lineH * 1.06;
+            const rx =
+              align === 'left'
+                ? anchorX - padX
+                : align === 'right'
+                  ? anchorX - rectW + padX
+                  : anchorX - rectW / 2;
+            const ry = startY + idx * lineH + (lineH - rectH) / 2;
+            ctx.beginPath();
+            ctx.roundRect(rx, ry, rectW, rectH, boxRadius);
+            ctx.fill();
+          });
+          ctx.restore();
+        }
+
+        lines.forEach((lineStr, idx) => {
+          const ly = startY + idx * lineH + lineH * 0.5;
+          ctx.lineJoin = 'round';
+          if (strokeOn) {
+            ctx.strokeStyle = strokeCol;
+            ctx.lineWidth = strokeW;
+            ctx.strokeText(lineStr, anchorX, ly);
+          }
+          ctx.fillStyle = idx === activeLineIdx ? hiCol : textCol;
+          ctx.fillText(lineStr, anchorX, ly);
+        });
+        ctx.restore();
+      }
+      return true;
+    }
+
+    const isLocalGlowFlow = code === 'LOCAL-01' || effectiveStyle.localEffect === 'black_white_glow_flow';
     if (isLocalGlowFlow) {
       const ctx = canvas.getContext('2d');
       if (ctx) {
@@ -222,7 +466,9 @@ export function renderSubtitleFrameOnCanvas(
         const totalH = lines.length * lineHeight;
         const startY = anchorY + offY - totalH / 2 + fontSize * 0.8;
         const totalChars = lines.reduce((acc, s) => acc + s.length, 0) || 1;
-        const revealProg = isStaticThumb ? 0.86 : Math.min(1, (t % 3.0) / 2.2);
+        const revealProg = isStaticThumb
+          ? 0.86
+          : Math.min(1, Math.max(0.05, t) / Math.max(1.2, Math.min(2.4, durationSec * 0.78)));
         const visibleChars = Math.max(1, Math.ceil(totalChars * revealProg));
         const strokeOn = adjust?.outlineEnabled !== false;
         const strokeCol = String(adjust?.outlineColor || '#FFFFFF');
@@ -315,6 +561,20 @@ export function splitScriptToTimedCues(
   const clean = (scriptText || '').trim();
   if (!clean) return [];
 
+  if (style?.tiledFullScreen || style?.localEffect === 'reels_tiled_prayer') {
+    const totalDur = Math.max(2, durationSec || 6);
+    if (style?.tiledKaraoke) {
+      const sliceCount = Math.min(24, Math.max(4, Math.round(totalDur / 2)));
+      const sliceDur = totalDur / sliceCount;
+      return Array.from({ length: sliceCount }, (_, i) => ({
+        startSec: i * sliceDur,
+        endSec: (i + 1) * sliceDur,
+        text: clean,
+      }));
+    }
+    return [{ startSec: 0, endSec: totalDur, text: clean }];
+  }
+
   const autoWrap = style?.autoWrapLong !== false;
   const maxPerScreen = Number(style?.maxWordsPerScreen || 0) > 0 ? Number(style?.maxWordsPerScreen) : 7;
   const maxPerLine = Number(style?.maxWordsPerLine || 0);
@@ -406,38 +666,62 @@ export function renderSubtitleCuesToPngs({
   const outCtx = outCanvas.getContext('2d');
   if (!outCtx) return [];
 
+  const isTiled = Boolean(
+    styleObj?.tiledFullScreen ||
+      (item?.style as Record<string, unknown> | undefined)?.tiledFullScreen ||
+      (item?.style as Record<string, unknown> | undefined)?.localEffect === 'reels_tiled_prayer' ||
+      adjust?.tiledFullScreen
+  );
+  const tiledKaraoke = Boolean(
+    styleObj?.tiledKaraoke ||
+      (item?.style as Record<string, unknown> | undefined)?.tiledKaraoke ||
+      adjust?.tiledKaraoke
+  );
   const dx = ((posXPercent - 50) / 100) * width;
   const dy = ((posYPercent - 68) / 100) * height;
   const sc = Math.max(0.3, Math.min(2.5, scalePercent / 100));
   const originX = width * 0.5;
-  const originY = height * 0.68;
+  const originY = isTiled ? height * 0.5 : height * 0.68;
 
   const results: Array<{ dataUrl: string; durationSec: number }> = [];
   for (const cue of cues) {
     const chunkDur = Math.max(0.6, cue.endSec - cue.startSec);
-    const ok = renderSubtitleFrameOnCanvas(srcCanvas, {
-      item,
-      styleObj,
-      customText: cue.text,
-      timeSec: 1.6,
-      isStaticThumb: false,
-      adjust,
-    });
-    if (!ok) return [];
+    // For static tiled mode (without karaoke), 1 PNG per cue is sufficient;
+    // For dynamic/karaoke subtitles, sample animated frames at ~8fps so word highlight & bounce animate 1:1 with audio.
+    const isStaticSingleFrame = isTiled && !tiledKaraoke;
+    const frameCount = isStaticSingleFrame ? 1 : Math.min(36, Math.max(6, Math.round(chunkDur * 8)));
+    const sliceDur = chunkDur / frameCount;
 
-    outCtx.clearRect(0, 0, width, height);
-    outCtx.save();
-    outCtx.translate(dx, dy);
-    outCtx.translate(originX, originY);
-    outCtx.scale(sc, sc);
-    outCtx.translate(-originX, -originY);
-    outCtx.drawImage(srcCanvas, 0, 0);
-    outCtx.restore();
+    for (let f = 0; f < frameCount; f++) {
+      const progress = frameCount === 1 ? 0.5 : (f + 0.5) / frameCount;
+      const sampleTimeSec = isTiled
+        ? cue.startSec + progress * chunkDur
+        : 0.15 + progress * Math.max(2.6, chunkDur * 0.95);
+      const ok = renderSubtitleFrameOnCanvas(srcCanvas, {
+        item,
+        styleObj,
+        customText: cue.text,
+        timeSec: sampleTimeSec,
+        durationSec: isTiled ? durationSec : chunkDur,
+        isStaticThumb: false,
+        adjust,
+      });
+      if (!ok) return [];
 
-    results.push({
-      dataUrl: outCanvas.toDataURL('image/png'),
-      durationSec: chunkDur,
-    });
+      outCtx.clearRect(0, 0, width, height);
+      outCtx.save();
+      outCtx.translate(dx, dy);
+      outCtx.translate(originX, originY);
+      outCtx.scale(sc, sc);
+      outCtx.translate(-originX, -originY);
+      outCtx.drawImage(srcCanvas, 0, 0);
+      outCtx.restore();
+
+      results.push({
+        dataUrl: outCanvas.toDataURL('image/png'),
+        durationSec: sliceDur,
+      });
+    }
   }
   return results;
 }
@@ -447,6 +731,7 @@ export function OriginSubtitleCanvas({
   styleObj,
   customText,
   timeSec = 1.2,
+  durationSec = 15,
   isStaticThumb = false,
   animate = false,
   adjust = null,
@@ -458,6 +743,7 @@ export function OriginSubtitleCanvas({
   styleObj?: Record<string, unknown> | null;
   customText?: string;
   timeSec?: number;
+  durationSec?: number;
   isStaticThumb?: boolean;
   animate?: boolean;
   adjust?: Record<string, unknown> | null;
@@ -534,10 +820,11 @@ export function OriginSubtitleCanvas({
       styleObj,
       customText,
       timeSec: animate ? animTime : timeSec,
+      durationSec,
       isStaticThumb: isStaticThumb && !animate,
       adjust,
     });
-  }, [visible, kernelReady, fontTick, item, styleObj, customText, timeSec, animTime, animate, isStaticThumb, adjust]);
+  }, [visible, kernelReady, fontTick, item, styleObj, customText, timeSec, durationSec, animTime, animate, isStaticThumb, adjust]);
 
   if (!kernelReady) return null;
 

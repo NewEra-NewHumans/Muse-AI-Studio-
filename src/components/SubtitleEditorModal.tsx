@@ -33,6 +33,13 @@ export interface CustomSubtitleStyle {
   balancedTwoLine?: boolean;
   textAlign?: 'center' | 'left' | 'right';
   rotateDeg?: number;
+  tiledFullScreen?: boolean;
+  tiledTitle?: string;
+  tiledTitleStyle?: 'pill' | 'gold3d';
+  tiledTitleBgColor?: string;
+  tiledTitleBorderColor?: string;
+  tiledLineBg?: boolean;
+  tiledKaraoke?: boolean;
   customCode?: string;
   raw?: Record<string, unknown>;
 }
@@ -1167,6 +1174,85 @@ export function SubtitleEditorModal({
                       </div>
                       <input type="range" min={0} max={12} value={st.outlineWidth ?? 3} onChange={(e) => setSt({ ...st, outlineWidth: Number(e.target.value) })} className="w-full accent-amber-500" />
                     </label>
+                  </div>
+
+                  {/* Reels Full-Screen Tiled Prayer Mode */}
+                  <div className="space-y-2.5 rounded-2xl border border-emerald-500/30 bg-emerald-950/20 p-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <label className="flex items-center gap-2 font-medium text-emerald-200">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(st.tiledFullScreen)}
+                          onChange={(e) =>
+                            setSt({
+                              ...st,
+                              tiledFullScreen: e.target.checked,
+                              ...(e.target.checked && st.tiledLineBg === undefined ? { tiledLineBg: true } : {}),
+                            })
+                          }
+                        />
+                        全屏平铺长文 (Reels 平铺模式)
+                      </label>
+                      <span className="text-[10px] text-emerald-400/80">整段长文一次居中平铺 · 自动缩字适配</span>
+                    </div>
+                    {st.tiledFullScreen && (
+                      <div className="space-y-2.5 pt-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <input
+                            type="text"
+                            value={st.tiledTitle || ''}
+                            onChange={(e) => setSt({ ...st, tiledTitle: e.target.value })}
+                            placeholder="顶部大标题（可选，如 PAGALINGIN MO AKO）"
+                            className="flex-1 min-w-[200px] rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-[11px] text-zinc-100"
+                          />
+                          <div className="inline-flex rounded-lg border border-zinc-700 bg-zinc-950 p-0.5 text-[10px]">
+                            <button
+                              type="button"
+                              onClick={() => setSt({ ...st, tiledTitleStyle: 'pill' })}
+                              className={`rounded px-2 py-1 ${(st.tiledTitleStyle || 'pill') === 'pill' ? 'bg-emerald-600 text-white' : 'text-zinc-400'}`}
+                            >
+                              胶囊绿金框
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setSt({ ...st, tiledTitleStyle: 'gold3d' })}
+                              className={`rounded px-2 py-1 ${st.tiledTitleStyle === 'gold3d' ? 'bg-amber-600 text-white' : 'text-zinc-400'}`}
+                            >
+                              立体金字
+                            </button>
+                          </div>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-4 text-[11px] text-zinc-300">
+                          <label className="flex items-center gap-1.5">
+                            <input
+                              type="checkbox"
+                              checked={st.tiledLineBg !== false}
+                              onChange={(e) => setSt({ ...st, tiledLineBg: e.target.checked })}
+                            />
+                            逐行阶梯圆角底框
+                          </label>
+                          <label className="flex items-center gap-1.5">
+                            <input
+                              type="checkbox"
+                              checked={Boolean(st.tiledKaraoke)}
+                              onChange={(e) => setSt({ ...st, tiledKaraoke: e.target.checked })}
+                            />
+                            随音频逐行高亮
+                          </label>
+                          {(st.tiledTitleStyle || 'pill') === 'pill' && (
+                            <label className="flex items-center gap-1.5 text-zinc-400">
+                              标题框色
+                              <input
+                                type="color"
+                                value={st.tiledTitleBgColor || '#165B25'}
+                                onChange={(e) => setSt({ ...st, tiledTitleBgColor: e.target.value })}
+                                className="h-5 w-7 rounded bg-transparent"
+                              />
+                            </label>
+                          )}
+                        </div>
+                      </div>
+                    )}
                   </div>
 
                   {/* Box Background / Card Plate */}

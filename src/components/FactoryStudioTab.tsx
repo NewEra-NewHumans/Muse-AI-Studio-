@@ -39,8 +39,8 @@ import { DEFAULT_WATERMARK, WatermarkModal, type WatermarkSettings } from './Wat
 
 const LOCAL_SUBTITLE_PRESETS: Array<Record<string, unknown>> = [
   {
-    id: 'S-1115',
-    name: 'S-1115_黑字白光流动出字',
+    id: 'LOCAL-01',
+    name: 'LOCAL-01_黑字白光流动出字',
     category: '字幕',
     font_family: 'Liberation Serif',
     downloads_total: 999,
@@ -64,6 +64,77 @@ const LOCAL_SUBTITLE_PRESETS: Array<Record<string, unknown>> = [
         outline_width_px: 5,
         shadow: '#FFFFFF',
         shadow_blur: 18,
+      },
+    },
+  },
+  {
+    id: 'LOCAL-02',
+    name: 'LOCAL-02_Reels全屏平铺_阶梯底框',
+    category: '字幕',
+    font_family: 'Be Vietnam Pro',
+    downloads_total: 998,
+    sort_weight: 998,
+    stage_bg: 'photo',
+    _cloudLabel: 'Reels平铺',
+    _isLocalPreset: true,
+    assets: {},
+    style: {
+      localEffect: 'reels_tiled_prayer',
+      tiledFullScreen: true,
+      tiledTitle: 'PAGALINGIN MO AKO',
+      tiledTitleStyle: 'pill',
+      tiledTitleBgColor: '#165B25',
+      tiledTitleBorderColor: '#FACC15',
+      tiledLineBg: true,
+      tiledKaraoke: false,
+      bgColor: '#4A192C',
+      bgOpacity: 88,
+      bgRadius: 10,
+      sample_text:
+        'Panginoon Ama sa Langit, hipuin Mo po ang bawat bahagi ng aking katawan at pagalingin ang anumang bahaging may iniindang sakit. Alisin Mo po ang aking mga kirot, karamdaman, at mga alalahanin. Ibalik Mo ang aking lakas, payapain ang aking isipan, at punuin ang aking puso ng pag-asa.',
+      font_family: 'Be Vietnam Pro',
+      typography: {
+        font_family: 'Be Vietnam Pro',
+        fontsize_1080p: 42,
+      },
+      colors: {
+        text: '#FFFFFF',
+        highlight: '#FDE047',
+        outline: '#000000',
+        outline_width_px: 2,
+      },
+    },
+  },
+  {
+    id: 'LOCAL-03',
+    name: 'LOCAL-03_Reels全屏平铺_金字长文',
+    category: '字幕',
+    font_family: 'Be Vietnam Pro',
+    downloads_total: 997,
+    sort_weight: 997,
+    stage_bg: 'dark',
+    _cloudLabel: 'Reels平铺',
+    _isLocalPreset: true,
+    assets: {},
+    style: {
+      localEffect: 'reels_tiled_prayer',
+      tiledFullScreen: true,
+      tiledTitle: 'SINSERONG\nPANALANGIN',
+      tiledTitleStyle: 'gold3d',
+      tiledLineBg: false,
+      tiledKaraoke: false,
+      sample_text:
+        'Lord, maraming salamat po sa araw na ito. Hindi ko po alam kung ano ang inilaan Mo para sa akin ngayong araw, ngunit patuloy po akong umaasa na ito ay magiging mabuti. At kung hindi man po maging magaan ang araw na ito, alam kong sasamahan at tutulungan Mo ako.',
+      font_family: 'Be Vietnam Pro',
+      typography: {
+        font_family: 'Be Vietnam Pro',
+        fontsize_1080p: 42,
+      },
+      colors: {
+        text: '#FFFFFF',
+        highlight: '#FDE047',
+        outline: '#000000',
+        outline_width_px: 4,
       },
     },
   },
@@ -510,24 +581,77 @@ export function FactoryStudioTab({
   const { showToast } = useMuseStore();
   const { t } = useT();
 
-  const [editions, setEditions] = useState<StudioEdition[]>([
-    {
-      id: 'ed-1',
-      name: '第 1 版',
-      selectedForExport: true,
-      scriptText: '',
-      subtitlePos: { x: 50, y: 68, scale: 100 },
-      animationPos: { x: 50, y: 34, scale: 100 },
-      animationLayers: [],
-    },
-  ]);
-  const [activeEdId, setActiveEdId] = useState('ed-1');
+  const editionsStorageKey = `muse_studio_editions_${projectId || 'default'}`;
+  const activeEdStorageKey = `muse_studio_active_ed_${projectId || 'default'}`;
+  const watermarkStorageKey = `muse_studio_watermark_${projectId || 'default'}`;
+
+  const [editions, setEditions] = useState<StudioEdition[]>(() => {
+    try {
+      const saved = localStorage.getItem(`muse_studio_editions_${projectId || 'default'}`);
+      if (saved) {
+        const parsed = JSON.parse(saved) as StudioEdition[];
+        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+      }
+    } catch {
+      // ignore
+    }
+    return [
+      {
+        id: 'ed-1',
+        name: '第 1 版',
+        selectedForExport: true,
+        scriptText: '',
+        subtitlePos: { x: 50, y: 68, scale: 100 },
+        animationPos: { x: 50, y: 34, scale: 100 },
+        animationLayers: [],
+      },
+    ];
+  });
+  const [activeEdId, setActiveEdId] = useState<string>(() => {
+    try {
+      return localStorage.getItem(`muse_studio_active_ed_${projectId || 'default'}`) || 'ed-1';
+    } catch {
+      return 'ed-1';
+    }
+  });
   const [activeLayerId, setActiveLayerId] = useState<string | null>(null);
   const [activeLayerMode, setActiveLayerMode] = useState<'video' | 'subtitle' | 'element' | 'border' | 'particle' | 'watermark'>('subtitle');
   const [resTab, setResTab] = useState<ResourceTab>('subtitle');
 
   // Modals & Drawers
-  const [watermark, setWatermark] = useState<WatermarkSettings>(DEFAULT_WATERMARK);
+  const [watermark, setWatermark] = useState<WatermarkSettings>(() => {
+    try {
+      const saved = localStorage.getItem(`muse_studio_watermark_${projectId || 'default'}`);
+      if (saved) return { ...DEFAULT_WATERMARK, ...(JSON.parse(saved) as Partial<WatermarkSettings>) };
+    } catch {
+      // ignore
+    }
+    return DEFAULT_WATERMARK;
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(editionsStorageKey, JSON.stringify(editions));
+    } catch {
+      // ignore quota error
+    }
+  }, [editionsStorageKey, editions]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(activeEdStorageKey, activeEdId);
+    } catch {
+      // ignore
+    }
+  }, [activeEdStorageKey, activeEdId]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(watermarkStorageKey, JSON.stringify(watermark));
+    } catch {
+      // ignore
+    }
+  }, [watermarkStorageKey, watermark]);
   const [watermarkModalOpen, setWatermarkModalOpen] = useState(false);
   const [videoAdjustModalOpen, setVideoAdjustModalOpen] = useState(false);
   const [textAudioModalOpen, setTextAudioModalOpen] = useState(false);
@@ -969,7 +1093,10 @@ export function FactoryStudioTab({
         .importCloudItem(item)
         .then((imported) => {
           if (imported?.style) {
-            updateActiveEd({ subtitleStyle: imported.style });
+            updateActiveEd({
+              subtitleStyle: imported.style,
+              subtitleItem: { ...item, style: imported.style },
+            });
           }
         })
         .catch(() => {});
@@ -1546,8 +1673,8 @@ export function FactoryStudioTab({
 
       {/* Main Split */}
       <div className="flex flex-1 gap-3 overflow-hidden">
-        {/* Left Preview Column */}
-        <div className="flex w-[340px] xl:w-[375px] shrink-0 flex-col gap-1.5 overflow-y-auto rounded-2xl border border-zinc-800 bg-zinc-900/60 p-2.5 text-xs">
+        {/* Left Preview Column (responsive for 1080p / 2K / 4K) */}
+        <div className="flex w-[350px] xl:w-[400px] 2xl:w-[460px] min-[2100px]:w-[560px] shrink-0 flex-col gap-1.5 overflow-y-auto rounded-2xl border border-zinc-800 bg-zinc-900/60 p-2.5 text-xs">
           <div className="flex items-center justify-between gap-1">
             <div className="flex flex-wrap gap-1">
               {editions.map((ed) => (
@@ -2022,25 +2149,41 @@ export function FactoryStudioTab({
 
             {/* Full 9:16 Live 1:1 Subtitle Canvas (audio-synced cue + rotation) */}
             {activeEd.subtitleItem && originKernelReady && (() => {
-              const cues = splitScriptToTimedCues(activeEd.scriptText || '', duration || 15, activeEd.subtitleStyle || null);
+              const stMerged = {
+                ...((activeEd.subtitleItem?.style as Record<string, unknown>) || {}),
+                ...(activeEd.subtitleStyle || {}),
+              };
+              const isTiled = Boolean(stMerged.tiledFullScreen || stMerged.localEffect === 'reels_tiled_prayer');
+              const cues = splitScriptToTimedCues(activeEd.scriptText || '', duration || 15, stMerged);
               const activeCue = cues.length > 0 ? cues.find((c) => currentTime >= c.startSec && currentTime < c.endSec) || cues[cues.length - 1] : null;
-              const cueText = activeCue ? activeCue.text : activeEd.scriptText || '';
-              const cueLocalT = currentTime > 0 && activeCue ? Math.max(0.45, currentTime - activeCue.startSec) : 0.95;
+              const cueText = isTiled ? (activeEd.scriptText || '') : (activeCue ? activeCue.text : activeEd.scriptText || '');
+              const cueLocalT = isTiled
+                ? currentTime
+                : currentTime > 0 && activeCue
+                  ? (() => {
+                      const cueDur = Math.max(0.6, activeCue.endSec - activeCue.startSec);
+                      const frac = Math.max(0, Math.min(1, (currentTime - activeCue.startSec) / cueDur));
+                      return 0.15 + frac * Math.max(2.6, cueDur * 0.95);
+                    })()
+                  : 1.6;
               const rotDeg = Number((activeEd.subtitleStyle as Record<string, unknown> | undefined)?.rotateDeg ?? 0);
               return (
                 <div
                   style={{
-                    transform: `translate(${activeEd.subtitlePos.x - 50}%, ${activeEd.subtitlePos.y - 68}%) scale(${activeEd.subtitlePos.scale / 100}) rotate(${rotDeg}deg)`,
-                    transformOrigin: '50% 68%',
+                    transform: isTiled
+                      ? `translate(${activeEd.subtitlePos.x - 50}%, ${activeEd.subtitlePos.y - 68}%) scale(${activeEd.subtitlePos.scale / 100}) rotate(${rotDeg}deg)`
+                      : `translate(${activeEd.subtitlePos.x - 50}%, ${activeEd.subtitlePos.y - 68}%) scale(${activeEd.subtitlePos.scale / 100}) rotate(${rotDeg}deg)`,
+                    transformOrigin: isTiled ? '50% 50%' : '50% 68%',
                   }}
                   className={`pointer-events-none absolute inset-0 ${activeEd.overlayAboveSubtitle ? 'z-10' : 'z-20'}`}
                 >
                   <OriginSubtitleCanvas
-                    key={activeEd.textDocId || activeEd.scriptText?.slice(0, 24) || 'default'}
+                    key={`${activeEd.subtitleCode || 'none'}-${activeEd.textDocId || activeEd.scriptText?.slice(0, 24) || 'default'}`}
                     item={activeEd.subtitleItem}
                     styleObj={activeEd.subtitleStyle}
                     customText={cueText}
                     timeSec={cueLocalT}
+                    durationSec={duration || 15}
                     adjust={activeEd.subtitleStyle || null}
                     width={360}
                     height={640}
@@ -3006,7 +3149,7 @@ export function FactoryStudioTab({
                 </div>
 
                 {/* 3 Columns: 短文案 | 长文案 | 文案音频 */}
-                <div className="grid gap-3 md:grid-cols-3">
+                <div className="grid gap-3 md:grid-cols-3 2xl:grid-cols-4 min-[2100px]:grid-cols-5">
                   {/* Column 1: 短文案 */}
                   <div className="rounded-2xl border border-zinc-800 bg-zinc-900/50 p-3 space-y-2 max-h-[540px] overflow-y-auto">
                     <div className="flex items-center justify-between border-b border-zinc-800 pb-1.5">
@@ -3170,7 +3313,7 @@ export function FactoryStudioTab({
                 </div>
               </div>
 
-              <div className="grid gap-3 sm:grid-cols-3 lg:grid-cols-4">
+              <div className="grid gap-3 sm:grid-cols-3 lg:grid-cols-4 2xl:grid-cols-5 min-[2100px]:grid-cols-6">
                 {videos.map((v) => {
                   const checked = selectedVideoIds.has(v.id);
                   return (
@@ -3270,7 +3413,7 @@ export function FactoryStudioTab({
                     <div className="py-12 text-center text-zinc-400">正在从资源库拉取...</div>
                   ) : (
                     <>
-                      <div className="grid gap-3 grid-cols-2 sm:grid-cols-3 xl:grid-cols-4">
+                      <div className="grid gap-3 grid-cols-2 sm:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5 min-[2100px]:grid-cols-6">
                         {(showCustomAssets
                           ? pinCustomAssets
                             ? [...customAssets, ...cloudItems]
