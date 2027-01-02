@@ -310,6 +310,40 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     }),
+  alignSubtitles: (payload: { audioUrl: string; scriptText: string; maxWordsPerScreen?: number }) =>
+    req<{ ok: boolean; duration: number; speechSegmentsCount: number; cues: Array<{ startSec: number; endSec: number; text: string }> }>(
+      '/api/factory/align-subtitles',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      }
+    ),
+  uploadMediaPairs: async (projectId: string, files: File[]) => {
+    const fd = new FormData();
+    files.forEach((f) => fd.append('files', f));
+    const resp = await fetch(`/api/factory/projects/${encodeURIComponent(projectId)}/media-pairs/upload`, {
+      method: 'POST',
+      body: fd,
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) throw new Error(data.error || `上传失败 (${resp.status})`);
+    return data as {
+      ok: boolean;
+      audioCount: number;
+      subtitleCount: number;
+      pairedCount: number;
+      pairs: Array<{
+        title: string;
+        textDocId: string;
+        scriptText: string;
+        audioId?: string;
+        audioUrl?: string;
+        audioName?: string;
+        srtCues?: Array<{ startSec: number; endSec: number; text: string }>;
+      }>;
+    };
+  },
   pickFolder: () =>
     req<{ ok: boolean; cancelled?: boolean; folderPath: string }>('/api/system/pick-folder', {
       method: 'POST',

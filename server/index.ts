@@ -27,6 +27,7 @@ import {
   buildSubtitleCuesFromText,
   checkFfmpegHealth,
   composeFactoryVideo,
+  detectAudioSpeechSegments,
   dubVideoAudio,
   ensureBrowserCompatibleMp4,
   extractAudioWaveform,
@@ -104,7 +105,7 @@ const ALLOWED_MEDIA_EXTS = new Set([
   '.mp3', '.wav', '.aac', '.m4a', '.ogg',
   '.srt', '.vtt', '.ass', '.ttf', '.otf',
 ]);
-const ALLOWED_UPLOAD_EXTS = new Set([...ALLOWED_MEDIA_EXTS, '.zip']);
+const ALLOWED_UPLOAD_EXTS = new Set([...ALLOWED_MEDIA_EXTS, '.zip', '.txt']);
 const SAFE_INLINE_EXTS = new Set(['.mp4', '.mov', '.webm', '.png', '.jpg', '.jpeg', '.webp', '.mp3', '.wav', '.aac', '.m4a', '.ogg']);
 
 function staticSecurityHeaders(res: express.Response, filePath: string) {
@@ -119,7 +120,7 @@ app.use('/media', express.static(MEDIA_DIR, { setHeaders: staticSecurityHeaders 
 app.use('/exports', express.static(EXPORT_DIR, { setHeaders: staticSecurityHeaders }));
 
 const upload = multer({
-  limits: { fileSize: 500 * 1024 * 1024, files: 100 },
+  limits: { fileSize: 2 * 1024 * 1024 * 1024, files: 100 },
   fileFilter(_req, file, cb) {
     const ext = path.extname(file.originalname).toLowerCase();
     if (!ALLOWED_UPLOAD_EXTS.has(ext)) {
@@ -1957,11 +1958,188 @@ app.post('/api/factory/save-to-folder', async (req, res) => {
     const targetDir = path.resolve(rawDir);
     fs.mkdirSync(targetDir, { recursive: true });
     const safeName = String(filename || path.basename(srcPath)).replace(/[\\/:*?"<>|\r\n]+/g, '_').trim() || `export-${Date.now()}.mp4`;
-    const destPath = path.join(targetDir, safeName);
+    const parsedName = path.parse(safeName);
+    let finalName = safeName;
+    let destPath = path.join(targetDir, finalName);
+    let suffix = 2;
+    while (fs.existsSync(destPath)) {
+      finalName = `${parsedName.name}_${suffix}${parsedName.ext}`;
+      destPath = path.join(targetDir, finalName);
+      suffix++;
+    }
     fs.copyFileSync(srcPath, destPath);
-    res.json({ ok: true, savedPath: destPath, filename: safeName });
+    res.json({ ok: true, savedPath: destPath, filename: finalName });
   } catch (err) {
     res.status(400).json({ error: err instanceof Error ? err.message : '保存到指定目录失败' });
+  }
+});
+
+// Speech-activity based audio ↔ script alignment (returns real voice-aligned subtitle cues)
+app.post('/api/factory/align-subtitles', async (req, res) => {
+  try {
+    const { audioUrl, scriptText = '', maxWordsPerScreen = 7 } = req.body ?? {};
+    const clean = String(scriptText || '').trim();
+    if (!audioUrl || !clean) return res.status(400).json({ error: '缺少音频或文案内容' });
+    const audioPath = resolveMediaFile(String(audioUrl));
+    if (!fs.existsSync(audioPath)) return res.status(404).json({ error: '音频文件不存在' });
+    const probe = await probeMedia(audioPath);
+    const totalDur = Math.max(1, probe.duration || 6);
+    const speechSegments = await detectAudioSpeechSegments(audioPath, totalDur);
+
+    const maxPer = Math.max(3, Math.min(20, Number(maxWordsPerScreen) || 7));
+    const chunks = clean
+      .split(/\r?\n+/)
+      .flatMap((line) => {
+        const words = line.trim().split(/\s+/).filter(Boolean);
+        if (words.length <= maxPer) return words.length ? [words.join(' ')] : [];
+        const out: string[] = [];
+        for (let i = 0; i < words.length; i += maxPer) out.push(words.slice(i, i + maxPer).join(' '));
+        return out;
+      })
+      .filter(Boolean);
+
+    const totalSpeechDur = speechSegments.reduce((acc, s) => acc + Math.max(0.1, s.endSec - s.startSec), 0) || totalDur;
+    const totalChars = chunks.reduce((acc, c) => acc + Math.max(4, c.length), 0) || 1;
+
+    const mapSpeechToAudioTime = (speechOffset: number): number => {
+      let rem = Math.max(0, Math.min(totalSpeechDur, speechOffset));
+      for (const seg of speechSegments) {
+        const segLen = Math.max(0.05, seg.endSec - seg.startSec);
+        if (rem <= segLen) return seg.startSec + rem;
+        rem -= segLen;
+      }
+      return speechSegments[speechSegments.length - 1]?.endSec ?? totalDur;
+    };
+
+    let speechCursor = 0;
+    const cues = chunks.map((text) => {
+      const share = (Math.max(4, text.length) / totalChars) * totalSpeechDur;
+      const startSec = Number(mapSpeechToAudioTime(speechCursor).toFixed(3));
+      speechCursor += share;
+      const endSec = Number(Math.max(startSec + 0.35, mapSpeechToAudioTime(speechCursor)).toFixed(3));
+      return { startSec, endSec, text };
+    });
+
+    res.json({ ok: true, duration: totalDur, speechSegmentsCount: speechSegments.length, cues });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : '音字对齐失败' });
+  }
+});
+
+// Batch upload paired audio (.mp3/.wav/...) + subtitle (.srt/.vtt/.txt) files and auto-match by filename
+app.post('/api/factory/projects/:id/media-pairs/upload', upload.array('files', 100), async (req, res) => {
+  try {
+    const projectId = String(req.params.id || '');
+    const files = (req.files as Express.Multer.File[]) || [];
+    if (files.length === 0) return res.status(400).json({ error: '请选择音频或字幕文件' });
+
+    const parseSrtOrVtt = (content: string): Array<{ startSec: number; endSec: number; text: string }> => {
+      const toSec = (ts: string) => {
+        const m = ts.trim().replace(',', '.').match(/(?:(\d+):)?(\d+):(\d+(?:\.\d+)?)/);
+        if (!m) return 0;
+        return Number(m[1] || 0) * 3600 + Number(m[2] || 0) * 60 + Number(m[3] || 0);
+      };
+      const blocks = content.replace(/^\uFEFF/, '').split(/\r?\n\s*\r?\n/);
+      const out: Array<{ startSec: number; endSec: number; text: string }> = [];
+      for (const blk of blocks) {
+        const lines = blk.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+        const timeIdx = lines.findIndex((l) => l.includes('-->'));
+        if (timeIdx === -1) continue;
+        const [sRaw, eRaw] = lines[timeIdx].split('-->');
+        const text = lines.slice(timeIdx + 1).join('\n').replace(/<[^>]+>/g, '').trim();
+        if (!text) continue;
+        out.push({ startSec: toSec(sRaw), endSec: Math.max(toSec(sRaw) + 0.3, toSec(eRaw.split(/\s+/)[0])), text });
+      }
+      return out;
+    };
+
+    const normBase = (name: string) => path.parse(name).name.toLowerCase().replace(/[^a-z0-9\u4e00-\u9fa5]+/g, '');
+    const audioExts = new Set(['.mp3', '.wav', '.aac', '.m4a', '.ogg']);
+    const subExts = new Set(['.srt', '.vtt', '.txt']);
+
+    const audioMap = new Map<string, { id: string; url: string; originalName: string; duration: number }>();
+    const subFiles: Array<{ file: Express.Multer.File; originalName: string; ext: string; base: string }> = [];
+    const now = new Date().toISOString();
+    let audioCount = 0;
+
+    for (const f of files) {
+      const originalName = Buffer.from(f.originalname, 'latin1').toString('utf8');
+      const ext = path.extname(originalName).toLowerCase();
+      if (audioExts.has(ext)) {
+        const probe = await probeMedia(f.path);
+        const peaks = await extractAudioWaveform(f.path, 40);
+        const url = `/media/${f.filename}`;
+        const reg = await registerAssetFile({
+          filePath: f.path,
+          name: originalName,
+          url,
+          kind: 'audio',
+          folder: `factory-${projectId}-audio`,
+          sourceModule: 'factory',
+          tags: ['批量音字导入'],
+        });
+        const id = `aud-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+        sqlite
+          .prepare(
+            `INSERT INTO audio_assets (id, project_id, asset_id, code, original_name, duration, waveform_json, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+          )
+          .run(id, projectId, reg.asset.id, path.parse(originalName).name, originalName, probe.duration, JSON.stringify(peaks), now);
+        audioMap.set(normBase(originalName), { id, url, originalName, duration: probe.duration });
+        audioCount++;
+      } else if (subExts.has(ext)) {
+        subFiles.push({ file: f, originalName, ext, base: normBase(originalName) });
+      }
+    }
+
+    const pairs: Array<{
+      title: string;
+      textDocId: string;
+      scriptText: string;
+      audioId?: string;
+      audioUrl?: string;
+      audioName?: string;
+      srtCues?: Array<{ startSec: number; endSec: number; text: string }>;
+    }> = [];
+
+    for (const sf of subFiles) {
+      const rawText = fs.readFileSync(sf.file.path, 'utf8');
+      try { fs.unlinkSync(sf.file.path); } catch {}
+      const cues = sf.ext === '.srt' || sf.ext === '.vtt' ? parseSrtOrVtt(rawText) : [];
+      const fullText = cues.length > 0 ? cues.map((c) => c.text).join('\n') : rawText.trim();
+      const title = path.parse(sf.originalName).name;
+      const docId = `tdoc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      sqlite
+        .prepare(
+          `INSERT INTO text_documents (id, project_id, task_code, title, body, language, voice_name, video_code, subtitle_template_id, bgm_asset_id, remark, sort_order, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, 'zh', '', '', '', '', ?, 0, ?, ?)`
+        )
+        .run(docId, projectId, title, title, fullText, cues.length > 0 ? JSON.stringify(cues) : '', now, now);
+
+      const matchedAudio = audioMap.get(sf.base);
+      if (matchedAudio) {
+        const matchId = `match-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+        sqlite
+          .prepare(
+            `INSERT INTO media_matches (id, project_id, text_doc_id, audio_asset_id, video_asset_id, match_layer, match_reason, confidence, status, locked, updated_at)
+             VALUES (?, ?, ?, ?, NULL, 'layer1_exact_name', ?, 1.0, 'auto_matched', 1, ?)`
+          )
+          .run(matchId, projectId, docId, matchedAudio.id, `同名音字自动匹配 (${matchedAudio.originalName} ↔ ${sf.originalName})`, now);
+      }
+      pairs.push({
+        title,
+        textDocId: docId,
+        scriptText: fullText,
+        audioId: matchedAudio?.id,
+        audioUrl: matchedAudio?.url,
+        audioName: matchedAudio?.originalName,
+        srtCues: cues.length > 0 ? cues : undefined,
+      });
+    }
+
+    res.json({ ok: true, audioCount, subtitleCount: subFiles.length, pairedCount: pairs.filter((p) => p.audioId).length, pairs });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : '批量音字导入失败' });
   }
 });
 

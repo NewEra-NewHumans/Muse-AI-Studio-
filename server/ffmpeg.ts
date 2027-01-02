@@ -952,7 +952,7 @@ export async function composeFactoryVideo(opts: FactoryComposeOptions): Promise<
   }
 
   try {
-    await execFileAsync(FFMPEG_BIN, args, { timeout: 360000, maxBuffer: 20 * 1024 * 1024 });
+    await execFileAsync(FFMPEG_BIN, args, { timeout: 600000, maxBuffer: 20 * 1024 * 1024 });
     return { outputPath: opts.outputPath, duration: targetDuration };
   } finally {
     if (assTmpPath && fs.existsSync(assTmpPath)) {
@@ -969,5 +969,52 @@ export async function composeFactoryVideo(opts: FactoryComposeOptions): Promise<
         // ignore
       }
     }
+  }
+}
+
+/**
+ * Detects spoken (non-silent) intervals in an audio file using FFmpeg silencedetect,
+ * allowing subtitle lines to align accurately to real voice timing instead of flat character ratios.
+ */
+export async function detectAudioSpeechSegments(
+  audioPath: string,
+  totalDuration: number
+): Promise<Array<{ startSec: number; endSec: number }>> {
+  const dur = Math.max(1, totalDuration || 6);
+  try {
+    const { stderr } = await execFileAsync(
+      FFMPEG_BIN,
+      ['-i', audioPath, '-af', 'silencedetect=noise=-32dB:d=0.22', '-f', 'null', '-'],
+      { timeout: 30000, maxBuffer: 4 * 1024 * 1024 }
+    );
+    const silences: Array<{ start: number; end: number }> = [];
+    let curStart: number | null = null;
+    for (const line of (stderr || '').split(/\r?\n/)) {
+      const mStart = line.match(/silence_start:\s*([0-9.]+)/);
+      if (mStart) curStart = Number(mStart[1]);
+      const mEnd = line.match(/silence_end:\s*([0-9.]+)/);
+      if (mEnd) {
+        const end = Number(mEnd[1]);
+        silences.push({ start: curStart ?? 0, end });
+        curStart = null;
+      }
+    }
+    if (curStart !== null && curStart < dur) {
+      silences.push({ start: curStart, end: dur });
+    }
+    const speech: Array<{ startSec: number; endSec: number }> = [];
+    let cursor = 0;
+    for (const s of silences) {
+      if (s.start > cursor + 0.12) {
+        speech.push({ startSec: cursor, endSec: Math.min(dur, s.start) });
+      }
+      cursor = Math.max(cursor, s.end);
+    }
+    if (dur > cursor + 0.12) {
+      speech.push({ startSec: cursor, endSec: dur });
+    }
+    return speech.length > 0 ? speech : [{ startSec: 0, endSec: dur }];
+  } catch {
+    return [{ startSec: 0, endSec: dur }];
   }
 }

@@ -89,7 +89,7 @@ export async function fetchSafeExternal(
       continue;
     }
     const contentLength = Number(resp.headers.get('content-length') || 0);
-    const maxBytes = options.maxBytes ?? 500 * 1024 * 1024;
+    const maxBytes = options.maxBytes ?? 2 * 1024 * 1024 * 1024;
     if (contentLength > maxBytes) {
       throw new Error(`远程文件超过大小限制 (${Math.round(maxBytes / 1024 / 1024)}MB)`);
     }

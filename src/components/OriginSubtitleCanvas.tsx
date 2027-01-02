@@ -595,6 +595,16 @@ export function renderSubtitleFrameOnCanvas(
           strokeCol = '#9A3412';
           glowCol = 'rgba(251, 191, 36, 0.8)';
           beamCol = '#FDE047';
+        } else if (code === 'S-1116' || infoStr.includes('一次一个词')) {
+          textCol = '#FDE047';
+          hiCol = '#FEF08A';
+          strokeCol = '#7C2D12';
+          glowCol = 'rgba(249, 115, 22, 0.85)';
+        } else if (code === 'S-1115' || infoStr.includes('低位短句')) {
+          textCol = '#FACC15';
+          hiCol = '#FEF08A';
+          strokeCol = '#451A03';
+          glowCol = 'rgba(234, 179, 8, 0.75)';
         } else if (infoStr.includes('蓝色底板')) {
           plateCol = '#1D4ED8';
         } else if (infoStr.includes('红底')) {
@@ -643,13 +653,59 @@ export function renderSubtitleFrameOnCanvas(
 
         const offX = ((Number(adjust?.offsetXPercent ?? 0)) / 100) * w;
         const offY = ((Number(adjust?.offsetYPercent ?? 0)) / 100) * h;
-        const anchorY = isStaticThumb ? h * 0.5 : h * 0.65;
+        const isLowPhrase = code === 'S-1115' || infoStr.includes('低位短句');
+        const isSingleWordBeat = code === 'S-1116' || infoStr.includes('一次一个词');
+        const isWordUnderline = code === 'S-1117' || infoStr.includes('一字一跃');
+        const anchorY = isStaticThumb ? h * 0.5 : isLowPhrase ? h * 0.74 : h * 0.65;
         const totalH = lines.length * lineHeight;
         const startY = anchorY + offY - totalH / 2 + lineHeight * 0.5;
 
         const allWords = lines.flatMap((ln) => ln.split(/\s+/).filter(Boolean));
         const wordProg = isStaticThumb ? 0.45 : Math.min(1, Math.max(0, t) / Math.max(1.2, Math.min(2.6, durationSec * 0.85)));
-        const activeWordIdx = Math.min(allWords.length - 1, Math.floor(wordProg * allWords.length));
+        const activeWordIdx = Math.min(Math.max(0, allWords.length - 1), Math.floor(wordProg * Math.max(1, allWords.length)));
+
+        // S-1116: Single-word heavy beat mode (one zoomed gold-red word at a time + flanking star dots)
+        if (isSingleWordBeat && allWords.length > 0) {
+          const singleWord = allWords[activeWordIdx] || allWords[0];
+          const bigFs = Math.round(fontSize * 1.48);
+          ctx.font = `${isItalic ? 'italic ' : ''}900 ${bigFs}px "${fam}", sans-serif`;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          const cx = w * 0.5 + offX;
+          const cy = anchorY + offY;
+          const ww = ctx.measureText(singleWord).width;
+          ctx.save();
+          ctx.shadowColor = glowCol;
+          ctx.shadowBlur = Math.max(10, bigFs * 0.45);
+          ctx.lineJoin = 'round';
+          if (strokeOn) {
+            ctx.strokeStyle = strokeCol;
+            ctx.lineWidth = Math.max(3, strokeW * 1.4);
+            ctx.strokeText(singleWord, cx, cy);
+          }
+          const wg = ctx.createLinearGradient(0, cy - bigFs * 0.5, 0, cy + bigFs * 0.5);
+          wg.addColorStop(0, '#FEF08A');
+          wg.addColorStop(0.5, '#F59E0B');
+          wg.addColorStop(1, '#EF4444');
+          ctx.fillStyle = keepSkin ? wg : textCol;
+          ctx.fillText(singleWord, cx, cy);
+          // Flanking glowing star dots
+          const dotOffset = ww * 0.5 + bigFs * 0.42;
+          for (const side of [-1, 1]) {
+            const dx = cx + side * dotOffset;
+            const sg = ctx.createRadialGradient(dx, cy, 0.5, dx, cy, bigFs * 0.28);
+            sg.addColorStop(0, '#FFFFFF');
+            sg.addColorStop(0.4, '#FACC15');
+            sg.addColorStop(1, 'rgba(250, 204, 21, 0)');
+            ctx.fillStyle = sg;
+            ctx.beginPath();
+            ctx.arc(dx, cy, bigFs * 0.28, 0, Math.PI * 2);
+            ctx.fill();
+          }
+          ctx.restore();
+          ctx.restore();
+          return true;
+        }
 
         // Optional plate background
         if (plateCol || adjust?.bgBox) {
@@ -741,6 +797,11 @@ export function renderSubtitleFrameOnCanvas(
             }
             ctx.fillStyle = isActive ? hiCol : textCol;
             ctx.fillText(wd, x, y + bounceY);
+            if (isWordUnderline && isActive) {
+              ctx.shadowBlur = 4;
+              ctx.fillStyle = hiCol;
+              ctx.fillRect(x, y + fontSize * 0.56, wdW, Math.max(2, fontSize * 0.1));
+            }
             ctx.restore();
             x += wdW + (wi < words.length - 1 ? spaceW : 0);
           });
@@ -760,6 +821,7 @@ export function renderSubtitleFrameOnCanvas(
 
     const mergedAdj = normalizeAdjustForKernel(adjust, cleanCustom);
 
+    let rendered = false;
     if (isAdvent && window.Advent?.draw) {
       const adventT = 0.8 + (Math.max(0, t) % 6.5);
       if (window.Advent.prepare) {
@@ -768,19 +830,120 @@ export function renderSubtitleFrameOnCanvas(
           .catch(() => {});
       }
       window.Advent.draw(canvas, effectiveStyle, adventT, 'vi', mergedAdj);
-      return true;
-    }
-    if (isOverlay && bridge.drawVkOverlayPreviewFrame) {
+      rendered = true;
+    } else if (isOverlay && bridge.drawVkOverlayPreviewFrame) {
       bridge.ensureOverlayFontsLoaded?.(effectiveStyle, fontsMap);
       bridge.drawVkOverlayPreviewFrame(canvas, effectiveStyle, mergedAdj, t, fontsMap);
-      return true;
-    }
-    if (bridge.drawVkSubtitlePreviewFrame) {
+      rendered = true;
+    } else if (bridge.drawVkSubtitlePreviewFrame) {
       const fam = String(mergedAdj?.font || rawParams.font_family || (effectiveStyle.typography as Record<string, unknown>)?.font_family || '');
       if (fam) bridge.ensureFontLoaded?.(fam, fontsMap);
       bridge.drawVkSubtitlePreviewFrame(canvas, rawParams, mergedAdj, t, isStaticThumb);
-      return true;
+      rendered = true;
     }
+
+    // Apply translucent glow / multi-layer outer glow / shadow / black mask / word particle post-pass when enabled
+    if (rendered && adjust) {
+      const hasPostFx =
+        Boolean(adjust.multiStrokeEnabled) ||
+        Number(adjust.blackMaskOpacity ?? 0) > 0 ||
+        (adjust.wordParticleEffect && adjust.wordParticleEffect !== 'none') ||
+        (adjust.shadowEnabled && (Number(adjust.shadowBlur ?? 0) > 6 || Number(adjust.shadowOffsetX ?? 0) !== 0));
+      if (hasPostFx) {
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          const w = canvas.width;
+          const h = canvas.height;
+          const snap = document.createElement('canvas');
+          snap.width = w;
+          snap.height = h;
+          const sctx = snap.getContext('2d');
+          if (sctx) {
+            sctx.drawImage(canvas, 0, 0);
+            ctx.clearRect(0, 0, w, h);
+
+            // 1. Optional black gradient mask behind subtitle
+            const maskOp = Math.max(0, Math.min(100, Number(adjust.blackMaskOpacity ?? 0))) / 100;
+            if (maskOp > 0) {
+              const mg = ctx.createLinearGradient(0, h * 0.48, 0, h * 0.92);
+              mg.addColorStop(0, 'rgba(0,0,0,0)');
+              mg.addColorStop(0.35, `rgba(0,0,0,${(maskOp * 0.85).toFixed(2)})`);
+              mg.addColorStop(0.75, `rgba(0,0,0,${(maskOp * 0.92).toFixed(2)})`);
+              mg.addColorStop(1, 'rgba(0,0,0,0)');
+              ctx.fillStyle = mg;
+              ctx.fillRect(0, h * 0.48, w, h * 0.44);
+            }
+
+            // 2. Multi-layer translucent outer glow (independent glow spread, blur, edge transparency, 3 colors)
+            if (adjust.multiStrokeEnabled) {
+              const cols = (Array.isArray(adjust.multiStrokeColors) && adjust.multiStrokeColors.length >= 3
+                ? adjust.multiStrokeColors
+                : ['#EF4444', '#22C55E', '#3B82F6']) as string[];
+              const layers = Math.max(1, Math.min(5, Number(adjust.multiStrokeLayers ?? 3)));
+              const spread = Math.max(2, Number(adjust.glowSpread ?? 22)) * (w / 360);
+              const blur = Math.max(2, Number(adjust.glowBlur ?? 18)) * (w / 360);
+              const feather = Math.max(0, Number(adjust.multiStrokeFeather ?? 8)) * (w / 360);
+              const edgeAlpha = Math.max(0.08, Math.min(1, Number(adjust.glowEdgeAlpha ?? 70) / 100));
+              const blackEdge = Math.max(0, Number(adjust.glowBlackEdge ?? 5)) * (w / 360);
+
+              // Outer translucent glow passes (using colors[2] & colors[1])
+              for (let l = layers; l >= 1; l--) {
+                const col = l >= 3 ? cols[2] : l === 2 ? cols[1] : cols[0];
+                ctx.save();
+                ctx.globalAlpha = Math.min(1, edgeAlpha * (0.45 + 0.18 * (layers - l + 1)));
+                ctx.shadowColor = col;
+                ctx.shadowBlur = blur + feather + (l * spread) / layers;
+                ctx.drawImage(snap, 0, 0);
+                ctx.restore();
+              }
+              if (blackEdge > 0) {
+                ctx.save();
+                ctx.shadowColor = '#000000';
+                ctx.shadowBlur = blackEdge * 1.4;
+                ctx.drawImage(snap, 0, 0);
+                ctx.restore();
+              }
+            }
+
+            // 3. Directional drop shadow
+            if (adjust.shadowEnabled) {
+              ctx.save();
+              ctx.shadowColor = String(adjust.shadowColor || '#000000');
+              ctx.shadowBlur = Math.max(0, Number(adjust.shadowBlur ?? 4)) * (w / 360);
+              ctx.shadowOffsetX = Number(adjust.shadowOffsetX ?? 0) * (w / 360);
+              ctx.shadowOffsetY = Number(adjust.shadowOffsetY ?? 2) * (w / 360);
+              ctx.drawImage(snap, 0, 0);
+              ctx.restore();
+            } else {
+              ctx.drawImage(snap, 0, 0);
+            }
+
+            // 4. Optional active-word particle sparkles
+            const wp = String(adjust.wordParticleEffect || 'none');
+            if (wp !== 'none') {
+              ctx.save();
+              const pCol = wp === 'gold-spark' ? '#FDE047' : wp === 'holy-star' ? '#FFFFFF' : wp === 'snow-dot' ? '#E0F2FE' : '#38BDF8';
+              for (let k = 0; k < 10; k++) {
+                const px = w * (0.18 + ((k * 0.11 + (t || 1) * 0.09) % 0.64));
+                const py = h * (0.58 + Math.sin(k * 1.9 + (t || 1) * 2.8) * 0.12);
+                const pr = (wp === 'neon-orb' ? 4.2 : 2.6) * (w / 360);
+                const rg = ctx.createRadialGradient(px, py, 0.2, px, py, pr * 2.6);
+                rg.addColorStop(0, '#FFFFFF');
+                rg.addColorStop(0.45, pCol);
+                rg.addColorStop(1, 'rgba(255,255,255,0)');
+                ctx.fillStyle = rg;
+                ctx.globalAlpha = 0.55 + 0.45 * Math.sin(k * 1.3 + (t || 1) * 4.2);
+                ctx.beginPath();
+                ctx.arc(px, py, pr * 2.6, 0, Math.PI * 2);
+                ctx.fill();
+              }
+              ctx.restore();
+            }
+          }
+        }
+      }
+    }
+    return rendered;
   } catch {
     return false;
   }
@@ -873,6 +1036,7 @@ export function renderSubtitleCuesToPngs({
   scriptText,
   durationSec,
   adjust,
+  explicitCues,
   posXPercent = 50,
   posYPercent = 68,
   scalePercent = 100,
@@ -884,6 +1048,7 @@ export function renderSubtitleCuesToPngs({
   scriptText: string;
   durationSec: number;
   adjust?: Record<string, unknown> | null;
+  explicitCues?: Array<{ startSec: number; endSec: number; text: string }>;
   posXPercent?: number;
   posYPercent?: number;
   scalePercent?: number;
@@ -891,7 +1056,10 @@ export function renderSubtitleCuesToPngs({
   height?: number;
 }): Array<{ dataUrl: string; durationSec: number }> {
   if (!window.__vnBridge) return [];
-  const cues = splitScriptToTimedCues(scriptText, durationSec, adjust);
+  const cues =
+    explicitCues && explicitCues.length > 0
+      ? explicitCues
+      : splitScriptToTimedCues(scriptText, durationSec, adjust);
   if (cues.length === 0) return [];
 
   const srcCanvas = document.createElement('canvas');

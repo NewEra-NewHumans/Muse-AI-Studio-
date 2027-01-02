@@ -282,6 +282,7 @@ export interface StudioEdition {
   subtitleName?: string;
   subtitleItem?: Record<string, unknown>;
   subtitleStyle?: Record<string, unknown>;
+  srtCues?: Array<{ startSec: number; endSec: number; text: string }>;
   subtitlePos: { x: number; y: number; scale: number };
   borderCode?: string;
   borderName?: string;
@@ -712,8 +713,16 @@ export function FactoryStudioTab({
   // Batch delete selection for scripts & videos in Studio
   const [selectedTextIds, setSelectedTextIds] = useState<Set<string>>(new Set());
   const [selectedVideoIds, setSelectedVideoIds] = useState<Set<string>>(new Set());
+  const lastClickedVideoIdxRef = useRef<number | null>(null);
+  const videoGridRef = useRef<HTMLDivElement | null>(null);
+  const [marqueeRect, setMarqueeRect] = useState<{ x1: number; y1: number; x2: number; y2: number } | null>(null);
   const [videoUrlInput, setVideoUrlInput] = useState('');
   const [videoUrlBusy, setVideoUrlBusy] = useState(false);
+  const [batchUrlModalOpen, setBatchUrlModalOpen] = useState(false);
+  const [batchUrlText, setBatchUrlText] = useState('');
+  const [batchUrlBusy, setBatchUrlBusy] = useState(false);
+  const [alignBusy, setAlignBusy] = useState(false);
+  const mediaPairsInputRef = useRef<HTMLInputElement | null>(null);
 
   const [cloudUrlInput, setCloudUrlInput] = useState('');
   const [cloudConnected, setCloudConnected] = useState(false);
@@ -1309,6 +1318,7 @@ export function FactoryStudioTab({
                 scriptText: ed.scriptText,
                 durationSec: estDuration,
                 adjust: ed.subtitleStyle || null,
+                explicitCues: ed.srtCues,
                 posXPercent: ed.subtitlePos.x,
                 posYPercent: ed.subtitlePos.y,
                 scalePercent: ed.subtitlePos.scale,
@@ -1457,6 +1467,22 @@ export function FactoryStudioTab({
     showToast(`已新增 ${nextEd.name}`);
   };
 
+  // Smooth 60fps audio/video playback sync loop so subtitles never stutter at 4fps timeupdate
+  useEffect(() => {
+    if (!playing) return;
+    let raf = 0;
+    const syncTick = () => {
+      if (audioRef.current && !audioRef.current.paused) {
+        setCurrentTime(audioRef.current.currentTime || 0);
+      } else if (videoRef.current && !videoRef.current.paused) {
+        setCurrentTime(videoRef.current.currentTime || 0);
+      }
+      raf = requestAnimationFrame(syncTick);
+    };
+    raf = requestAnimationFrame(syncTick);
+    return () => cancelAnimationFrame(raf);
+  }, [playing]);
+
   const selectedExportCount = editions.filter((e) => e.selectedForExport).length;
 
   return (
@@ -1480,6 +1506,42 @@ export function FactoryStudioTab({
           </button>
           <button type="button" onClick={onTriggerAudioUpload} className="inline-flex items-center gap-1 rounded-lg border border-zinc-700 bg-zinc-950 px-2 py-1 text-[11px] hover:bg-zinc-800">
             <Plus className="h-3 w-3 text-amber-400" /> 加配音
+          </button>
+          <input
+            ref={mediaPairsInputRef}
+            type="file"
+            multiple
+            accept=".mp3,.wav,.m4a,.aac,.ogg,.srt,.vtt,.txt"
+            className="hidden"
+            onChange={async (e) => {
+              const fileList = Array.from(e.target.files || []);
+              e.target.value = '';
+              if (fileList.length === 0) return;
+              try {
+                const res = await api.uploadMediaPairs(projectId, fileList);
+                onReloadProject();
+                if (res.pairs && res.pairs.length > 0) {
+                  const first = res.pairs[0];
+                  updateActiveEd({
+                    textDocId: first.textDocId,
+                    scriptText: first.scriptText,
+                    ...(first.audioId ? { audioId: first.audioId, audioUrl: first.audioUrl, audioName: first.audioName } : {}),
+                    ...(first.srtCues ? { srtCues: first.srtCues } : {}),
+                  });
+                }
+                showToast(`已批量导入 ${res.audioCount} 个音频 + ${res.subtitleCount} 个字幕，同名自动匹配 ${res.pairedCount} 组`);
+              } catch (err) {
+                showToast(err instanceof Error ? err.message : '批量音字导入失败');
+              }
+            }}
+          />
+          <button
+            type="button"
+            onClick={() => mediaPairsInputRef.current?.click()}
+            title="同时选择同名音频(.mp3/.wav)与字幕(.srt/.vtt/.txt)文件，自动按文件名精确匹配并保留 SRT 时间轴"
+            className="inline-flex items-center gap-1 rounded-lg border border-amber-500/40 bg-amber-600/15 px-2 py-1 text-[11px] font-medium text-amber-200 hover:bg-amber-600/25"
+          >
+            <Upload className="h-3 w-3" /> 批量音字同传
           </button>
           <button
             type="button"
@@ -2158,8 +2220,11 @@ export function FactoryStudioTab({
                 ...(activeEd.subtitleStyle || {}),
               };
               const isTiled = Boolean(stMerged.tiledFullScreen || stMerged.localEffect === 'reels_tiled_prayer');
-              const cues = splitScriptToTimedCues(activeEd.scriptText || '', duration || 15, stMerged);
-              const activeCue = cues.length > 0 ? cues.find((c) => currentTime >= c.startSec && currentTime < c.endSec) || cues[cues.length - 1] : null;
+              const cues =
+                !isTiled && activeEd.srtCues && activeEd.srtCues.length > 0
+                  ? activeEd.srtCues
+                  : splitScriptToTimedCues(activeEd.scriptText || '', duration || 15, stMerged);
+              const activeCue = cues.length > 0 ? cues.find((c) => currentTime >= c.startSec && currentTime < c.endSec) || (currentTime === 0 ? cues[0] : cues[cues.length - 1]) : null;
               const cueText = isTiled ? (activeEd.scriptText || '') : (activeCue ? activeCue.text : activeEd.scriptText || '');
               const cueLocalT = isTiled
                 ? currentTime
@@ -2197,7 +2262,8 @@ export function FactoryStudioTab({
               );
             })()}
 
-            {/* Draggable Live 1:1 Subtitle Handle (aligned directly over rendered text) */}
+            {/* Draggable Live 1:1 Subtitle Handle (only rendered when a subtitle effect is actually selected — zero ghost default subtitle when deleted) */}
+            {activeEd.subtitleItem && (
             <div
               onPointerDown={(e) => {
                 e.stopPropagation();
@@ -2220,9 +2286,9 @@ export function FactoryStudioTab({
                 activeLayerMode === 'subtitle' ? 'z-20 border border-dashed border-amber-400/70' : 'z-10 border border-transparent hover:border-amber-400/40'
               }`}
             >
-              {(!activeEd.subtitleItem || !originKernelReady) && (
+              {!originKernelReady && (
                 <RichSubtitlePreview
-                  text={(activeEd.scriptText || '拖动此框可调整字幕位置').slice(0, 42)}
+                  text={(activeEd.scriptText || '').slice(0, 42)}
                   styleObj={activeEd.subtitleStyle}
                 />
               )}
@@ -2239,6 +2305,7 @@ export function FactoryStudioTab({
                 />
               )}
             </div>
+            )}
 
             {/* Bottom Playback Bar */}
             <div
@@ -2708,8 +2775,8 @@ export function FactoryStudioTab({
             )}
           </div>
 
-          {/* 调节字幕 + 调节视频 Side-by-side Buttons */}
-          <div className="grid grid-cols-2 gap-1.5">
+          {/* 调节字幕 + 音字对齐 + 调节视频 Buttons */}
+          <div className="grid grid-cols-3 gap-1.5">
             <button
               type="button"
               onClick={() => {
@@ -2727,7 +2794,33 @@ export function FactoryStudioTab({
               className="rounded-xl border border-zinc-700 bg-zinc-950 p-2 text-center hover:border-amber-500/60"
             >
               <div className="text-[11px] font-semibold text-zinc-100">调节字幕</div>
-              <div className="text-[9px] text-zinc-500">颜色 · 大小 · 行距</div>
+              <div className="text-[9px] text-zinc-500">光效 · 描边 · 预设</div>
+            </button>
+            <button
+              type="button"
+              disabled={alignBusy || !activeEd.audioUrl || !activeEd.scriptText?.trim()}
+              onClick={async () => {
+                if (!activeEd.audioUrl || !activeEd.scriptText?.trim()) return;
+                setAlignBusy(true);
+                try {
+                  const res = await api.alignSubtitles({
+                    audioUrl: activeEd.audioUrl,
+                    scriptText: activeEd.scriptText,
+                    maxWordsPerScreen: Number((activeEd.subtitleStyle as Record<string, unknown> | undefined)?.maxWordsPerScreen || 7),
+                  });
+                  updateActiveEd({ srtCues: res.cues });
+                  showToast(`音字对齐完成：已按人声停顿匹配 ${res.cues.length} 句时间轴（${res.speechSegmentsCount} 段有效语音）`);
+                } catch (err) {
+                  showToast(err instanceof Error ? err.message : '音字对齐失败');
+                } finally {
+                  setAlignBusy(false);
+                }
+              }}
+              title="根据音频实际人声停顿自动生成精确字幕时间轴"
+              className="rounded-xl border border-emerald-500/40 bg-emerald-950/30 p-2 text-center hover:border-emerald-400 disabled:opacity-40"
+            >
+              <div className="text-[11px] font-semibold text-emerald-200">{alignBusy ? '对齐中...' : '音字对齐'}</div>
+              <div className="text-[9px] text-emerald-400/80">{activeEd.srtCues?.length ? `已对齐 ${activeEd.srtCues.length} 句` : '自动匹配人声'}</div>
             </button>
             <button
               type="button"
@@ -3295,8 +3388,27 @@ export function FactoryStudioTab({
                   >
                     <CloudDownload className="h-3.5 w-3.5" /> {videoUrlBusy ? '拉取中...' : '链接导入'}
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => setBatchUrlModalOpen(true)}
+                    className="inline-flex items-center gap-1 rounded-lg border border-violet-500/40 bg-violet-600/15 px-2.5 py-1.5 text-[11px] font-medium text-violet-200 hover:bg-violet-600/25"
+                  >
+                    <CloudDownload className="h-3.5 w-3.5" /> 批量网盘链接
+                  </button>
                 </div>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  {videos.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (selectedVideoIds.size === videos.length) setSelectedVideoIds(new Set());
+                        else setSelectedVideoIds(new Set(videos.map((v) => v.id)));
+                      }}
+                      className="rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-[11px] text-zinc-300 hover:bg-zinc-800"
+                    >
+                      {selectedVideoIds.size === videos.length ? '取消全选' : '全选视频'}
+                    </button>
+                  )}
                   {selectedVideoIds.size > 0 && (
                     <button
                       type="button"
@@ -3317,15 +3429,87 @@ export function FactoryStudioTab({
                 </div>
               </div>
 
-              <div className="grid gap-3 sm:grid-cols-3 lg:grid-cols-4 2xl:grid-cols-5 min-[2100px]:grid-cols-6">
-                {videos.map((v) => {
+              <div className="text-[10px] text-zinc-500">
+                💡 支持按住 <kbd className="rounded bg-zinc-800 px-1 text-zinc-300">Shift</kbd> 点击连续多选，或在空白区域按住鼠标左键拖动框选多个视频后批量删除。
+              </div>
+
+              <div
+                ref={videoGridRef}
+                onMouseDown={(e) => {
+                  if (e.button !== 0 || (e.target as HTMLElement).closest('[data-video-card="true"]')) return;
+                  const rect = videoGridRef.current?.getBoundingClientRect();
+                  if (!rect) return;
+                  const startX = e.clientX - rect.left;
+                  const startY = e.clientY - rect.top;
+                  setMarqueeRect({ x1: startX, y1: startY, x2: startX, y2: startY });
+                  const onMove = (ev: MouseEvent) => {
+                    const r = videoGridRef.current?.getBoundingClientRect();
+                    if (!r) return;
+                    const curX = ev.clientX - r.left;
+                    const curY = ev.clientY - r.top;
+                    setMarqueeRect({ x1: startX, y1: startY, x2: curX, y2: curY });
+                    const left = Math.min(e.clientX, ev.clientX);
+                    const right = Math.max(e.clientX, ev.clientX);
+                    const top = Math.min(e.clientY, ev.clientY);
+                    const bottom = Math.max(e.clientY, ev.clientY);
+                    const hit = new Set<string>();
+                    videoGridRef.current?.querySelectorAll<HTMLElement>('[data-video-card="true"]').forEach((el) => {
+                      const cr = el.getBoundingClientRect();
+                      const vid = el.dataset.videoId;
+                      if (vid && cr.right >= left && cr.left <= right && cr.bottom >= top && cr.top <= bottom) {
+                        hit.add(vid);
+                      }
+                    });
+                    setSelectedVideoIds(hit);
+                  };
+                  const onUp = () => {
+                    setMarqueeRect(null);
+                    window.removeEventListener('mousemove', onMove);
+                    window.removeEventListener('mouseup', onUp);
+                  };
+                  window.addEventListener('mousemove', onMove);
+                  window.addEventListener('mouseup', onUp);
+                }}
+                className="relative grid select-none gap-3 sm:grid-cols-3 lg:grid-cols-4 2xl:grid-cols-5 min-[2100px]:grid-cols-6 pb-8"
+              >
+                {marqueeRect && (
+                  <div
+                    style={{
+                      left: Math.min(marqueeRect.x1, marqueeRect.x2),
+                      top: Math.min(marqueeRect.y1, marqueeRect.y2),
+                      width: Math.abs(marqueeRect.x2 - marqueeRect.x1),
+                      height: Math.abs(marqueeRect.y2 - marqueeRect.y1),
+                    }}
+                    className="pointer-events-none absolute z-30 rounded border border-sky-400 bg-sky-500/20"
+                  />
+                )}
+                {videos.map((v, vIdx) => {
                   const checked = selectedVideoIds.has(v.id);
                   return (
                     <div
                       key={v.id}
-                      onClick={() => updateActiveEd({ videoId: v.id, videoName: v.original_name, videoUrl: v.url })}
+                      data-video-card="true"
+                      data-video-id={v.id}
+                      onClick={(e) => {
+                        if (e.shiftKey && lastClickedVideoIdxRef.current !== null) {
+                          const lo = Math.min(lastClickedVideoIdxRef.current, vIdx);
+                          const hi = Math.max(lastClickedVideoIdxRef.current, vIdx);
+                          setSelectedVideoIds((prev) => {
+                            const next = new Set(prev);
+                            for (let k = lo; k <= hi; k++) next.add(videos[k].id);
+                            return next;
+                          });
+                          return;
+                        }
+                        lastClickedVideoIdxRef.current = vIdx;
+                        updateActiveEd({ videoId: v.id, videoName: v.original_name, videoUrl: v.url });
+                      }}
                       className={`cursor-pointer overflow-hidden rounded-2xl border transition ${
-                        activeEd.videoId === v.id ? 'border-amber-500 ring-2 ring-amber-500/30' : 'border-zinc-800 bg-zinc-900/60 hover:border-zinc-600'
+                        checked
+                          ? 'border-rose-500 ring-2 ring-rose-500/40 bg-rose-950/20'
+                          : activeEd.videoId === v.id
+                            ? 'border-amber-500 ring-2 ring-amber-500/30'
+                            : 'border-zinc-800 bg-zinc-900/60 hover:border-zinc-600'
                       }`}
                     >
                       <div className="relative h-36 bg-zinc-950">
@@ -3333,7 +3517,20 @@ export function FactoryStudioTab({
                         <input
                           type="checkbox"
                           checked={checked}
-                          onClick={(e) => e.stopPropagation()}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            if (e.shiftKey && lastClickedVideoIdxRef.current !== null) {
+                              const lo = Math.min(lastClickedVideoIdxRef.current, vIdx);
+                              const hi = Math.max(lastClickedVideoIdxRef.current, vIdx);
+                              setSelectedVideoIds((prev) => {
+                                const next = new Set(prev);
+                                for (let k = lo; k <= hi; k++) next.add(videos[k].id);
+                                return next;
+                              });
+                              return;
+                            }
+                            lastClickedVideoIdxRef.current = vIdx;
+                          }}
                           onChange={() => {
                             setSelectedVideoIds((prev) => {
                               const next = new Set(prev);
@@ -3342,7 +3539,7 @@ export function FactoryStudioTab({
                               return next;
                             });
                           }}
-                          className="absolute top-2 left-2 h-3.5 w-3.5 accent-rose-500"
+                          className="absolute top-2 left-2 h-4 w-4 accent-rose-500 cursor-pointer"
                         />
                         <button
                           type="button"
@@ -3802,6 +3999,70 @@ export function FactoryStudioTab({
               </button>
             </div>
           )}
+        </div>
+      )}
+
+      {/* Batch Video URL Import Modal */}
+      {batchUrlModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+          <div className="w-full max-w-xl rounded-2xl border border-zinc-700 bg-zinc-900 p-5 text-xs text-zinc-100 shadow-2xl space-y-3">
+            <div className="flex items-center justify-between">
+              <span className="text-sm font-bold text-white">批量导入网盘 / Pexels 视频链接</span>
+              <button type="button" onClick={() => !batchUrlBusy && setBatchUrlModalOpen(false)} className="rounded-lg p-1 text-zinc-400 hover:bg-zinc-800 hover:text-white">
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <p className="text-[11px] text-zinc-400">
+              每行粘贴一条 Google Drive 公开分享链接、Pexels 视频链接或直达 MP4 链接，系统将逐条拉取并自动加入项目视频库（支持最长 2GB 视频）。
+            </p>
+            <textarea
+              rows={7}
+              value={batchUrlText}
+              onChange={(e) => setBatchUrlText(e.target.value)}
+              placeholder={"https://drive.google.com/file/d/...\nhttps://www.pexels.com/video/...\n..."}
+              className="w-full rounded-xl border border-zinc-700 bg-zinc-950 p-3 font-mono text-[11px] text-zinc-100"
+            />
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={batchUrlBusy}
+                onClick={() => setBatchUrlModalOpen(false)}
+                className="rounded-xl border border-zinc-700 px-4 py-1.5 text-zinc-300 hover:bg-zinc-800"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                disabled={batchUrlBusy || !batchUrlText.trim()}
+                onClick={async () => {
+                  const urls = batchUrlText
+                    .split(/\r?\n/)
+                    .map((s) => s.trim())
+                    .filter((s) => /^https?:\/\//i.test(s));
+                  if (urls.length === 0) return showToast('请至少粘贴 1 条有效的 http/https 链接');
+                  setBatchUrlBusy(true);
+                  let ok = 0;
+                  let fail = 0;
+                  for (const u of urls) {
+                    try {
+                      await api.importFactoryVideoUrl(projectId, u);
+                      ok++;
+                    } catch {
+                      fail++;
+                    }
+                  }
+                  setBatchUrlBusy(false);
+                  setBatchUrlText('');
+                  setBatchUrlModalOpen(false);
+                  onReloadProject();
+                  showToast(`批量导入完成：成功 ${ok} 条${fail > 0 ? `，失败 ${fail} 条` : ''}`);
+                }}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-violet-600 px-4 py-1.5 font-semibold text-white hover:bg-violet-500 disabled:opacity-40"
+              >
+                <CloudDownload className="h-3.5 w-3.5" /> {batchUrlBusy ? '批量拉取中...' : '开始批量导入'}
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

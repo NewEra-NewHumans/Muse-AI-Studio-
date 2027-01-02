@@ -21,6 +21,22 @@ export interface CustomSubtitleStyle {
   outlineEnabled?: boolean;
   outlineColor?: string;
   outlineWidth?: number;
+  shadowEnabled?: boolean;
+  shadowColor?: string;
+  shadowBlur?: number;
+  shadowOffsetX?: number;
+  shadowOffsetY?: number;
+  multiStrokeEnabled?: boolean;
+  multiStrokeLayers?: number;
+  multiStrokeStep?: number;
+  multiStrokeFeather?: number;
+  multiStrokeColors?: [string, string, string];
+  glowBlackEdge?: number;
+  glowSpread?: number;
+  glowBlur?: number;
+  glowEdgeAlpha?: number;
+  blackMaskOpacity?: number;
+  wordParticleEffect?: 'none' | 'gold-spark' | 'holy-star' | 'snow-dot' | 'neon-orb';
   bgBox?: boolean;
   keepOriginalSkin?: boolean;
   bgColor?: string;
@@ -562,6 +578,36 @@ export function SubtitleEditorModal({
     setCustomBgUrl(url);
     setCustomBgIsVideo(file.type.startsWith('video/'));
     showToast(`已载入预览背景：${file.name}`);
+  };
+
+  const [presetSaveName, setPresetSaveName] = useState('');
+  const [savedSubPresets, setSavedSubPresets] = useState<Array<{ id: string; name: string; style: CustomSubtitleStyle }>>(() => {
+    try {
+      const raw = localStorage.getItem('muse_custom_subtitle_presets');
+      return raw ? (JSON.parse(raw) as Array<{ id: string; name: string; style: CustomSubtitleStyle }>) : [];
+    } catch {
+      return [];
+    }
+  });
+
+  const handleSaveNamedPreset = () => {
+    const name = presetSaveName.trim() || `${code} 精调预设 ${savedSubPresets.length + 1}`;
+    const entry = { id: `subp-${Date.now()}`, name, style: { ...st, customCode: name } };
+    const next = [entry, ...savedSubPresets.filter((p) => p.name !== name)].slice(0, 40);
+    setSavedSubPresets(next);
+    try {
+      localStorage.setItem('muse_custom_subtitle_presets', JSON.stringify(next));
+    } catch {}
+    setPresetSaveName('');
+    showToast(`已保存字幕预设「${name}」，下次可直接选用`);
+  };
+
+  const handleDeleteNamedPreset = (id: string) => {
+    const next = savedSubPresets.filter((p) => p.id !== id);
+    setSavedSubPresets(next);
+    try {
+      localStorage.setItem('muse_custom_subtitle_presets', JSON.stringify(next));
+    } catch {}
   };
 
   const handleUploadFont = async (e: ChangeEvent<HTMLInputElement>) => {
@@ -1148,32 +1194,213 @@ export function SubtitleEditorModal({
                     )}
                   </div>
 
-                  {/* Text & Outline */}
-                  <div className="space-y-2.5 rounded-2xl border border-zinc-800 bg-zinc-900/60 p-4">
-                    <div className="flex flex-wrap items-center justify-between gap-3">
-                      <label className="flex items-center gap-2 font-medium text-zinc-200">
-                        <input type="checkbox" checked={Boolean(st.outlineEnabled)} onChange={(e) => setSt({ ...st, outlineEnabled: e.target.checked, keepOriginalSkin: false })} />
-                        启用文字描边
-                      </label>
+                  {/* Saved Named Subtitle Presets */}
+                  <div className="space-y-2 rounded-2xl border border-sky-500/30 bg-sky-950/20 p-3.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-semibold text-sky-200">我的已存字幕预设 ({savedSubPresets.length})</span>
+                      <input
+                        value={presetSaveName}
+                        onChange={(e) => setPresetSaveName(e.target.value)}
+                        placeholder="输入预设名称（如：蓝光通透祷告字）"
+                        className="flex-1 min-w-[160px] rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-1 text-[11px] text-zinc-100"
+                      />
+                      <button
+                        type="button"
+                        onClick={handleSaveNamedPreset}
+                        className="inline-flex items-center gap-1 rounded-lg bg-sky-600 px-3 py-1 text-[11px] font-semibold text-white hover:bg-sky-500"
+                      >
+                        <Save className="h-3 w-3" /> 命名保存
+                      </button>
+                    </div>
+                    {savedSubPresets.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5 pt-0.5">
+                        {savedSubPresets.map((p) => (
+                          <div key={p.id} className="inline-flex items-center gap-1 rounded-lg border border-sky-500/40 bg-zinc-950/80 px-2 py-0.5 text-[11px] text-sky-200">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSt({ ...st, ...p.style, raw: st.raw });
+                                showToast(`已套用字幕预设「${p.name}」`);
+                              }}
+                              className="hover:text-white"
+                            >
+                              {p.name}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteNamedPreset(p.id)}
+                              className="text-zinc-500 hover:text-rose-400"
+                              title="删除预设"
+                            >
+                              ×
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* 2. 描边与特效 (Detailed Translucent Glow, Shadow, Multi-Layer Stroke, Black Mask, Word Particles) */}
+                  <div className="space-y-3 rounded-2xl border border-zinc-700/80 bg-zinc-900/75 p-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800 pb-2">
+                      <span className="font-bold text-zinc-100">2. 描边与特效（通透光效精调）</span>
                       <div className="flex items-center gap-3">
-                        <label className="flex items-center gap-1.5 text-zinc-400">
-                          文字色 <input type="color" value={st.color || '#FFFFFF'} onChange={(e) => setSt({ ...st, color: e.target.value, keepOriginalSkin: false })} className="h-6 w-8 rounded bg-transparent" />
+                        <label className="flex items-center gap-1 text-zinc-400">
+                          文字色 <input type="color" value={st.color || '#FFFFFF'} onChange={(e) => setSt({ ...st, color: e.target.value, keepOriginalSkin: false })} className="h-5 w-7 rounded bg-transparent" />
                         </label>
-                        <label className="flex items-center gap-1.5 text-zinc-400">
-                          高亮色 <input type="color" value={st.highlightColor || '#FACC15'} onChange={(e) => setSt({ ...st, highlightColor: e.target.value, keepOriginalSkin: false })} className="h-6 w-8 rounded bg-transparent" />
-                        </label>
-                        <label className="flex items-center gap-1.5 text-zinc-400">
-                          描边色 <input type="color" value={st.outlineColor || '#000000'} onChange={(e) => setSt({ ...st, outlineColor: e.target.value, keepOriginalSkin: false })} className="h-6 w-8 rounded bg-transparent" />
+                        <label className="flex items-center gap-1 text-zinc-400">
+                          高亮色 <input type="color" value={st.highlightColor || '#FACC15'} onChange={(e) => setSt({ ...st, highlightColor: e.target.value, keepOriginalSkin: false })} className="h-5 w-7 rounded bg-transparent" />
                         </label>
                       </div>
                     </div>
-                    <label className="block space-y-1">
-                      <div className="flex justify-between">
-                        <span className="text-zinc-400">描边粗细</span>
-                        <span className="font-mono text-zinc-200">{st.outlineWidth}px</span>
+
+                    {/* 描边 */}
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between">
+                        <label className="flex items-center gap-2 font-medium text-zinc-200">
+                          <input type="checkbox" checked={st.outlineEnabled !== false} onChange={(e) => setSt({ ...st, outlineEnabled: e.target.checked, keepOriginalSkin: false })} />
+                          描边 · 启用
+                        </label>
+                        <label className="flex items-center gap-1.5 text-zinc-400">
+                          颜色 <input type="color" value={st.outlineColor || '#3B2314'} onChange={(e) => setSt({ ...st, outlineColor: e.target.value, keepOriginalSkin: false })} className="h-5 w-7 rounded bg-transparent" />
+                        </label>
                       </div>
-                      <input type="range" min={0} max={12} value={st.outlineWidth ?? 3} onChange={(e) => setSt({ ...st, outlineWidth: Number(e.target.value) })} className="w-full accent-amber-500" />
-                    </label>
+                      <label className="flex items-center gap-2">
+                        <span className="w-14 text-zinc-400">宽度</span>
+                        <input type="range" min={0} max={20} value={st.outlineWidth ?? 3} onChange={(e) => setSt({ ...st, outlineWidth: Number(e.target.value), keepOriginalSkin: false })} className="flex-1 accent-sky-400" />
+                        <span className="w-10 rounded bg-zinc-950 px-1.5 py-0.5 text-center font-mono text-zinc-200">{st.outlineWidth ?? 3}</span>
+                      </label>
+                    </div>
+
+                    {/* 阴影 */}
+                    <div className="space-y-1.5 border-t border-zinc-800/80 pt-2.5">
+                      <div className="flex items-center justify-between">
+                        <label className="flex items-center gap-2 font-medium text-zinc-200">
+                          <input type="checkbox" checked={st.shadowEnabled !== false} onChange={(e) => setSt({ ...st, shadowEnabled: e.target.checked })} />
+                          阴影 · 启用
+                        </label>
+                        <label className="flex items-center gap-1.5 text-zinc-400">
+                          颜色 <input type="color" value={st.shadowColor || '#000000'} onChange={(e) => setSt({ ...st, shadowColor: e.target.value })} className="h-5 w-7 rounded bg-transparent" />
+                        </label>
+                      </div>
+                      <div className="grid gap-1.5">
+                        <label className="flex items-center gap-2">
+                          <span className="w-14 text-zinc-400">模糊</span>
+                          <input type="range" min={0} max={40} value={st.shadowBlur ?? 4} onChange={(e) => setSt({ ...st, shadowBlur: Number(e.target.value) })} className="flex-1 accent-sky-400" />
+                          <span className="w-10 rounded bg-zinc-950 px-1.5 py-0.5 text-center font-mono text-zinc-200">{st.shadowBlur ?? 4}</span>
+                        </label>
+                        <label className="flex items-center gap-2">
+                          <span className="w-14 text-zinc-400">X 偏移</span>
+                          <input type="range" min={-30} max={30} value={st.shadowOffsetX ?? 0} onChange={(e) => setSt({ ...st, shadowOffsetX: Number(e.target.value) })} className="flex-1 accent-sky-400" />
+                          <span className="w-10 rounded bg-zinc-950 px-1.5 py-0.5 text-center font-mono text-zinc-200">{st.shadowOffsetX ?? 0}</span>
+                        </label>
+                        <label className="flex items-center gap-2">
+                          <span className="w-14 text-zinc-400">Y 偏移</span>
+                          <input type="range" min={-30} max={30} value={st.shadowOffsetY ?? 2} onChange={(e) => setSt({ ...st, shadowOffsetY: Number(e.target.value) })} className="flex-1 accent-sky-400" />
+                          <span className="w-10 rounded bg-zinc-950 px-1.5 py-0.5 text-center font-mono text-zinc-200">{st.shadowOffsetY ?? 2}</span>
+                        </label>
+                      </div>
+                    </div>
+
+                    {/* 多层扩展描边 + 独立光影调节 */}
+                    <div className="space-y-2 border-t border-zinc-800/80 pt-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <label className="flex items-center gap-2 font-semibold text-zinc-100">
+                          <input type="checkbox" checked={Boolean(st.multiStrokeEnabled)} onChange={(e) => setSt({ ...st, multiStrokeEnabled: e.target.checked })} />
+                          多层扩展描边 / 独立光影调节
+                        </label>
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-[10px] text-zinc-400">颜色：</span>
+                          {([0, 1, 2] as const).map((ci) => {
+                            const cols = st.multiStrokeColors || ['#EF4444', '#22C55E', '#3B82F6'];
+                            return (
+                              <input
+                                key={ci}
+                                type="color"
+                                value={cols[ci]}
+                                onChange={(e) => {
+                                  const nextCols: [string, string, string] = [cols[0], cols[1], cols[2]];
+                                  nextCols[ci] = e.target.value;
+                                  setSt({ ...st, multiStrokeEnabled: true, multiStrokeColors: nextCols });
+                                }}
+                                className="h-5 w-7 rounded bg-transparent"
+                                title={ci === 0 ? '内层描边色' : `第 ${ci + 1} 层主光影色`}
+                              />
+                            );
+                          })}
+                        </div>
+                      </div>
+                      <div className="grid gap-1.5 sm:grid-cols-3">
+                        <label className="flex items-center gap-1.5">
+                          <span className="text-zinc-400">层数</span>
+                          <input type="range" min={1} max={5} value={st.multiStrokeLayers ?? 3} onChange={(e) => setSt({ ...st, multiStrokeEnabled: true, multiStrokeLayers: Number(e.target.value) })} className="flex-1 accent-sky-400" />
+                          <span className="w-6 text-center font-mono text-zinc-200">{st.multiStrokeLayers ?? 3}</span>
+                        </label>
+                        <label className="flex items-center gap-1.5">
+                          <span className="text-zinc-400">步进</span>
+                          <input type="range" min={1} max={12} value={st.multiStrokeStep ?? 4} onChange={(e) => setSt({ ...st, multiStrokeEnabled: true, multiStrokeStep: Number(e.target.value) })} className="flex-1 accent-sky-400" />
+                          <span className="w-6 text-center font-mono text-zinc-200">{st.multiStrokeStep ?? 4}</span>
+                        </label>
+                        <label className="flex items-center gap-1.5">
+                          <span className="text-zinc-400">羽化</span>
+                          <input type="range" min={0} max={30} value={st.multiStrokeFeather ?? 8} onChange={(e) => setSt({ ...st, multiStrokeEnabled: true, multiStrokeFeather: Number(e.target.value) })} className="flex-1 accent-sky-400" />
+                          <span className="w-6 text-center font-mono text-zinc-200">{st.multiStrokeFeather ?? 8}</span>
+                        </label>
+                      </div>
+                      <div className="grid gap-1.5">
+                        <label className="flex items-center gap-2">
+                          <span className="w-16 text-zinc-400">黑边粗细</span>
+                          <input type="range" min={0} max={20} value={st.glowBlackEdge ?? 5} onChange={(e) => setSt({ ...st, multiStrokeEnabled: true, glowBlackEdge: Number(e.target.value) })} className="flex-1 accent-sky-400" />
+                          <span className="w-10 rounded bg-zinc-950 px-1.5 py-0.5 text-center font-mono text-zinc-200">{st.glowBlackEdge ?? 5}</span>
+                        </label>
+                        <label className="flex items-center gap-2">
+                          <span className="w-16 text-zinc-400">光影范围</span>
+                          <input type="range" min={0} max={60} value={st.glowSpread ?? 22} onChange={(e) => setSt({ ...st, multiStrokeEnabled: true, glowSpread: Number(e.target.value) })} className="flex-1 accent-sky-400" />
+                          <span className="w-10 rounded bg-zinc-950 px-1.5 py-0.5 text-center font-mono text-zinc-200">{st.glowSpread ?? 22}</span>
+                        </label>
+                        <label className="flex items-center gap-2">
+                          <span className="w-16 text-zinc-400">光影模糊</span>
+                          <input type="range" min={0} max={60} value={st.glowBlur ?? 18} onChange={(e) => setSt({ ...st, multiStrokeEnabled: true, glowBlur: Number(e.target.value) })} className="flex-1 accent-sky-400" />
+                          <span className="w-10 rounded bg-zinc-950 px-1.5 py-0.5 text-center font-mono text-zinc-200">{st.glowBlur ?? 18}</span>
+                        </label>
+                        <label className="flex items-center gap-2">
+                          <span className="w-16 text-zinc-400">边缘透明</span>
+                          <input type="range" min={0} max={100} value={st.glowEdgeAlpha ?? 70} onChange={(e) => setSt({ ...st, multiStrokeEnabled: true, glowEdgeAlpha: Number(e.target.value) })} className="flex-1 accent-sky-400" />
+                          <span className="w-10 rounded bg-zinc-950 px-1.5 py-0.5 text-center font-mono text-zinc-200">{st.glowEdgeAlpha ?? 70}</span>
+                        </label>
+                      </div>
+                      <p className="text-[10px] text-amber-300/80">💡 边缘透明越低，外光越通透自然；第 2、3 个颜色控制主光影，可直接改成蓝光/金光等颜色。</p>
+                    </div>
+
+                    {/* 黑底蒙版 + 当前词粒子特效 */}
+                    <div className="space-y-2 border-t border-zinc-800/80 pt-2.5">
+                      <div className="flex items-center gap-2">
+                        <span className="w-16 font-medium text-amber-300">黑底蒙版</span>
+                        <input type="range" min={0} max={100} value={st.blackMaskOpacity ?? 0} onChange={(e) => setSt({ ...st, blackMaskOpacity: Number(e.target.value) })} className="flex-1 accent-sky-400" />
+                        <span className="w-10 rounded bg-zinc-950 px-1.5 py-0.5 text-center font-mono text-zinc-200">{st.blackMaskOpacity ?? 0}%</span>
+                        <button
+                          type="button"
+                          onClick={() => setSt({ ...st, blackMaskOpacity: 0 })}
+                          className="rounded-lg border border-zinc-700 bg-zinc-950 px-2 py-1 text-[10px] text-zinc-300 hover:bg-zinc-800"
+                        >
+                          关闭黑底
+                        </button>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <span className="w-24 text-zinc-400">当前词粒子特效</span>
+                        <select
+                          value={st.wordParticleEffect || 'none'}
+                          onChange={(e) => setSt({ ...st, wordParticleEffect: e.target.value as CustomSubtitleStyle['wordParticleEffect'] })}
+                          className="flex-1 rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-[11px] text-zinc-100"
+                        >
+                          <option value="none">无粒子</option>
+                          <option value="gold-spark">金星闪烁</option>
+                          <option value="holy-star">圣光星芒</option>
+                          <option value="snow-dot">飞雪光点</option>
+                          <option value="neon-orb">霓虹光斑</option>
+                        </select>
+                      </div>
+                    </div>
                   </div>
 
                   {/* Reels Full-Screen Tiled Prayer Mode */}
